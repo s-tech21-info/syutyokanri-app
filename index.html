@@ -1,0 +1,3880 @@
+<!DOCTYPE html><html lang="ja"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0c0f1a"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="出張管理">
+<title>出張報告書管理</title>
+<link rel="apple-touch-icon" id="apple-icon"><link rel="icon" id="fav-icon"><link rel="manifest" id="manifest-link">
+<style>*{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}html,body{height:100%;margin:0;background:#0c0f1a;overscroll-behavior:none}html{height:-webkit-fill-available}body{min-height:-webkit-fill-available}#root{height:100%;height:-webkit-fill-available}.hdr{padding-top:env(safe-area-inset-top)!important;min-height:calc(44px + env(safe-area-inset-top))}.scrl{padding-bottom:max(12px,env(safe-area-inset-bottom))}input,select,textarea{font-size:16px!important}</style>
+</head><body><div id="root"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script>const _s=`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='100' fill='#0c0f1a'/><text x='256' y='340' text-anchor='middle' font-size='300' font-family='serif'>✈</text></svg>`;const _i='data:image/svg+xml,'+encodeURIComponent(_s);document.getElementById('apple-icon').href=_i;document.getElementById('fav-icon').href=_i;const _m=new Blob([JSON.stringify({name:"出張報告書管理",short_name:"出張管理",start_url:"./",display:"standalone",background_color:"#0c0f1a",theme_color:"#0c0f1a",lang:"ja",icons:[{src:_i,sizes:"512x512",type:"image/svg+xml",purpose:"maskable"}]})],{type:"application/json"});document.getElementById('manifest-link').href=URL.createObjectURL(_m);window._lsMedia={get:(k)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}}};</script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script>
+const {
+  useState,
+  useEffect,
+  useRef,
+  useCallback
+} = React;
+const uid = () => Math.random().toString(36).slice(2, 9);
+const nowISO = () => new Date().toISOString();
+const fmtTime = iso => {
+  if (!iso) return "--:--";
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const fmtDate = s => {
+  if (!s) return "";
+  const d = new Date(s);
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+};
+const fmtDateTime = iso => {
+  if (!iso) return "--";
+  const d = new Date(iso);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const diffMin = (planned, actual) => {
+  if (!planned || !actual) return null;
+  const [h, m] = planned.split(":").map(Number);
+  const a = new Date(actual);
+  const p = new Date(a.getFullYear(), a.getMonth(), a.getDate(), h, m);
+  return Math.round((a - p) / 60000);
+};
+const stayMin = (a, b) => {
+  if (!a || !b) return null;
+  let diff = Math.round((new Date(b) - new Date(a)) / 60000);
+  if (diff < 0) diff += 24 * 60; // 日付跨ぎ（0時またぎ）対応
+  return diff >= 0 ? diff : null;
+};
+const fmtMin = m => {
+  if (m === null || m === undefined) return null;
+  if (m < 0) return "※時刻を確認";
+  if (m < 60) return `${m}分`;
+  return `${Math.floor(m / 60)}時間${m % 60}分`;
+};
+const fmtRecTime = s => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+const compress = (file, max = 800) => new Promise(res => {
+  const r = new FileReader();
+  r.onload = e => {
+    const img = new Image();
+    img.onload = () => {
+      let [w, h] = [img.width, img.height];
+      if (w > max || h > max) {
+        if (w > h) {
+          h = Math.round(h / w * max);
+          w = max;
+        } else {
+          w = Math.round(w / h * max);
+          h = max;
+        }
+      }
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [w, h];
+      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      res(c.toDataURL("image/jpeg", 0.72));
+    };
+    img.src = e.target.result;
+  };
+  r.readAsDataURL(file);
+});
+const POSTAL_RE = /^\d{3}-?\d{4}$/;
+const searchGSI = async q => {
+  try {
+    const r = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`, {
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    if (!Array.isArray(d)) return [];
+    return d.map(x => ({
+      address: x.properties.title,
+      lat: x.geometry.coordinates[1],
+      lng: x.geometry.coordinates[0],
+      source: "国土地理院"
+    }));
+  } catch {
+    return [];
+  }
+};
+const searchZipcloud = async zip => {
+  try {
+    const r = await fetch(`https://zipcloud.ibsnet.co.jp/api/search?zipcode=${zip.replace("-", "")}`, {
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    if (!d.results) return [];
+    return d.results.map(x => ({
+      address: `${x.address1}${x.address2}${x.address3}`,
+      lat: null,
+      lng: null,
+      source: "〒"
+    }));
+  } catch {
+    return [];
+  }
+};
+const searchNominatim = async q => {
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=8&addressdetails=0`, {
+      headers: {
+        "Accept-Language": "ja,en"
+      },
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    return d.map(x => ({
+      address: x.display_name,
+      lat: parseFloat(x.lat),
+      lng: parseFloat(x.lon),
+      source: "OSM"
+    }));
+  } catch {
+    return [];
+  }
+};
+const searchOverpass = async q => {
+  try {
+    const esc = q.replace(/["\[\]()\\]/g, '').trim();
+    const data = `[out:json][timeout:15];(nwr["name"~"${esc}",i](24.0,122.0,46.0,148.0););out center 8;`;
+    const r = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: 'data=' + encodeURIComponent(data),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    return (d.elements || []).slice(0, 8).map(e => {
+      const lat = e.lat ?? e.center?.lat;
+      const lng = e.lon ?? e.center?.lon;
+      if (!lat || !lng) return null;
+      const name = e.tags?.name || q;
+      const pref = e.tags?.['addr:province'] || e.tags?.['addr:prefecture'] || '';
+      const city = e.tags?.['addr:city'] || e.tags?.['addr:district'] || '';
+      const street = e.tags?.['addr:street'] || '';
+      const num = e.tags?.['addr:housenumber'] || '';
+      const addrStr = [pref, city, street, num].filter(Boolean).join('');
+      return {
+        address: name + (addrStr ? `（${addrStr}）` : ''),
+        lat,
+        lng,
+        source: "施設"
+      };
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+const multiSearch = async q => {
+  if (POSTAL_RE.test(q.trim())) {
+    const zip = await searchZipcloud(q.trim());
+    if (zip.length > 0) return zip;
+    return searchNominatim(q + " 日本");
+  }
+  const [gsi, osm, facility] = await Promise.allSettled([searchGSI(q), searchNominatim(q), searchOverpass(q)]);
+  const gsiR = gsi.status === "fulfilled" ? gsi.value : [];
+  const osmR = osm.status === "fulfilled" ? osm.value : [];
+  const facilityR = facility.status === "fulfilled" ? facility.value : [];
+  const seen = new Set();
+  const merged = [];
+  for (const r of [...facilityR, ...gsiR, ...osmR]) {
+    const key = r.address.slice(0, 20);
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(r);
+    }
+  }
+  return merged.slice(0, 12);
+};
+const ensureLamejs = () => new Promise((resolve, reject) => {
+  if (window.lamejs) {
+    resolve();
+    return;
+  }
+  const s = document.createElement('script');
+  s.src = 'https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js';
+  s.onload = resolve;
+  s.onerror = () => reject(new Error('lamejs load failed'));
+  document.head.appendChild(s);
+});
+const convertToMp3 = async webmBlob => {
+  await ensureLamejs();
+  const arrayBuffer = await webmBlob.arrayBuffer();
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+  audioCtx.close();
+  const ch = audioBuffer.numberOfChannels;
+  const sr = audioBuffer.sampleRate;
+  const enc = new lamejs.Mp3Encoder(ch === 1 ? 1 : 2, sr, 128);
+  const mp3 = [];
+  const blockSize = 1152;
+  const toInt16 = f32 => {
+    const i16 = new Int16Array(f32.length);
+    for (let i = 0; i < f32.length; i++) i16[i] = Math.max(-32768, Math.min(32767, f32[i] * 32767));
+    return i16;
+  };
+  const L = audioBuffer.getChannelData(0);
+  const R = ch > 1 ? audioBuffer.getChannelData(1) : L;
+  for (let i = 0; i < L.length; i += blockSize) {
+    const lc = L.subarray(i, i + blockSize);
+    const rc = R.subarray(i, i + blockSize);
+    const buf = ch > 1 ? enc.encodeBuffer(toInt16(lc), toInt16(rc)) : enc.encodeBuffer(toInt16(lc));
+    if (buf.length > 0) mp3.push(buf);
+  }
+  const tail = enc.flush();
+  if (tail.length > 0) mp3.push(tail);
+  return new Blob(mp3, {
+    type: 'audio/mp3'
+  });
+};
+const openNav = ({
+  address,
+  name,
+  lat,
+  lng
+} = {}) => {
+  const dest = lat && lng ? `${lat},${lng}` : encodeURIComponent(address || name || "");
+  // 出発地なしで開く → GoogleマップがGPSで現在地を自動設定
+  // ※ iOS Safariは非同期コールバック内のwindow.openをブロックするため
+  window.open(`https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving`, '_blank');
+};
+const loadMedia = async pid => window._lsMedia.get(`media:${pid}`) || {
+  photos: [],
+  recordings: []
+};
+const saveMedia = async (pid, m) => window._lsMedia.set(`media:${pid}`, m);
+const sg = async k => {
+  try {
+    const v = localStorage.getItem(k);
+    return v ? JSON.parse(v) : null;
+  } catch {
+    return null;
+  }
+};
+const ss = async (k, v) => {
+  try {
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch {}
+};
+let _db = null,
+  _teamId = null;
+const initFirebase = (config, teamId) => {
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(config);else firebase.app();
+    _db = firebase.firestore();
+    _teamId = teamId;
+    return true;
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+};
+const teamRef = () => _db.collection('teams').doc(_teamId);
+const tripsCol = () => teamRef().collection('trips');
+const tvDoc = () => teamRef().collection('meta').doc('travelers');
+const fsaveTrip = async trip => {
+  await tripsCol().doc(trip.id).set(trip);
+};
+const fdeleteTrip = async id => {
+  await tripsCol().doc(id).delete();
+};
+const fsaveTvs = async list => {
+  await tvDoc().set({
+    list
+  });
+};
+const loadTravelers = async () => {
+  try {
+    const snap = await tvDoc().get();
+    return snap.data()?.list || [];
+  } catch {
+    return [];
+  }
+};
+const saveTravelers = async list => {
+  await fsaveTvs(list);
+};
+const pmDoc = () => teamRef().collection('meta').doc('packingMaster');
+const loadPackingMaster = async () => {
+  try {
+    const snap = await pmDoc().get();
+    return snap.data() || {
+      bags: []
+    };
+  } catch {
+    return {
+      bags: []
+    };
+  }
+};
+const savePackingMaster = async m => {
+  try {
+    await pmDoc().set(m);
+  } catch {}
+};
+const masterToChecklist = master => ({
+  bags: (master.bags || []).map(b => ({
+    ...b,
+    items: (b.items || []).map(i => ({
+      ...i,
+      checked: false,
+      master: true
+    }))
+  }))
+});
+const SETUP_CSS = `.setup-wrap{min-height:100vh;background:#0c0f1a;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;font-family:'Hiragino Kaku Gothic ProN',sans-serif;color:#e2e8f8}.setup-card{background:#12151e;border:1px solid #252d42;border-radius:14px;padding:24px;width:100%;max-width:420px}.setup-title{font-size:22px;font-weight:800;margin-bottom:4px;text-align:center}.setup-sub{font-size:13px;color:#6b7594;text-align:center;margin-bottom:20px}.setup-label{display:block;font-size:11px;color:#6b7594;margin-bottom:5px;font-weight:700;text-transform:uppercase}.setup-inp{width:100%;background:#0d1018;border:1px solid #2e3548;border-radius:8px;color:#e2e8f8;padding:9px 12px;font-size:14px;font-family:inherit;outline:none;box-sizing:border-box;margin-bottom:14px}.setup-inp:focus{border-color:#3b82f6}.setup-btn{width:100%;padding:11px;background:#2563eb;color:#fff;border:none;border-radius:9px;font-size:15px;font-weight:700;cursor:pointer;margin-top:4px}.setup-btn:disabled{opacity:.4}.setup-err{color:#f87171;font-size:13px;margin-top:8px;text-align:center}`;
+const BAKED_CONFIG = {
+  "apiKey": "AIzaSyDombC-mDxM6TC6Eo1Zqu33FkWdagt1xm4",
+  "authDomain": "syuttyoukannri-app.firebaseapp.com",
+  "projectId": "syuttyoukannri-app",
+  "storageBucket": "syuttyoukannri-app.firebasestorage.app",
+  "messagingSenderId": "118459868912",
+  "appId": "1:118459868912:web:798472d020f181da440435",
+  "measurementId": "G-F24M5VGJPK"
+};
+function SetupScreen({
+  onComplete
+}) {
+  const [teamCode, setTeamCode] = useState('');
+  const [err, setErr] = useState('');
+  const go = () => {
+    const t = teamCode.trim().replace(/\s+/g, '_');
+    if (!t) {
+      setErr('チームIDを入力してください');
+      return;
+    }
+    if (!initFirebase(BAKED_CONFIG, t)) {
+      setErr('接続失敗');
+      return;
+    }
+    localStorage.setItem('fb_team', t);
+    onComplete(BAKED_CONFIG, t);
+  };
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, SETUP_CSS), /*#__PURE__*/React.createElement("div", {
+    className: "setup-wrap"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "setup-card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "setup-title"
+  }, "\u2708 \u51FA\u5F35\u5831\u544A\u66F8\u7BA1\u7406"), /*#__PURE__*/React.createElement("div", {
+    className: "setup-sub"
+  }, "\u30EA\u30A2\u30EB\u30BF\u30A4\u30E0\u5171\u6709\u7248"), /*#__PURE__*/React.createElement("label", {
+    className: "setup-label"
+  }, "\u30C1\u30FC\u30E0ID \u3092\u5165\u529B"), /*#__PURE__*/React.createElement("input", {
+    className: "setup-inp",
+    value: teamCode,
+    onChange: e => {
+      setTeamCode(e.target.value);
+      setErr('');
+    },
+    placeholder: "\u4F8B: yamada-sales-team",
+    onKeyDown: e => e.key === 'Enter' && go(),
+    autoFocus: true
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: '#6b7594',
+      marginBottom: 16,
+      lineHeight: 1.7
+    }
+  }, "\u5168\u54E1\u304C", /*#__PURE__*/React.createElement("strong", {
+    style: {
+      color: '#e2e8f8'
+    }
+  }, "\u540C\u3058ID"), "\u3092\u5165\u529B\u3059\u308B\u3068\u5171\u6709\u3055\u308C\u307E\u3059"), /*#__PURE__*/React.createElement("button", {
+    className: "setup-btn",
+    onClick: go,
+    disabled: !teamCode.trim()
+  }, "\u958B\u59CB\u3059\u308B"), err && /*#__PURE__*/React.createElement("div", {
+    className: "setup-err"
+  }, err))));
+}
+const PT = {
+  departure: {
+    label: "出発地",
+    icon: "▶",
+    color: "#60a5fa",
+    bg: "rgba(96,165,250,0.12)"
+  },
+  waypoint: {
+    label: "経由地",
+    icon: "◆",
+    color: "#c084fc",
+    bg: "rgba(192,132,252,0.12)"
+  },
+  visit: {
+    label: "訪問地",
+    icon: "●",
+    color: "#fb923c",
+    bg: "rgba(251,146,60,0.12)"
+  },
+  arrival: {
+    label: "到着地",
+    icon: "■",
+    color: "#4ade80",
+    bg: "rgba(74,222,128,0.12)"
+  }
+};
+const STATUS = {
+  planned: {
+    label: "予定",
+    color: "#60a5fa",
+    bg: "rgba(96,165,250,0.12)"
+  },
+  active: {
+    label: "進行中",
+    color: "#4ade80",
+    bg: "rgba(74,222,128,0.12)"
+  },
+  completed: {
+    label: "完了",
+    color: "#9ca3af",
+    bg: "rgba(156,163,175,0.12)"
+  }
+};
+const css = `
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0c0f1a;--surf:#121624;--surf2:#1a1f2e;--surf3:#212840;--border:#252d42;--border2:#2e3a52;--text:#e2e8f8;--text2:#8b95b0;--text3:#4a5570;--accent:#3b82f6;--green:#4ade80;--amber:#fbbf24;--red:#f87171;--radius:10px}
+body,html{height:100%;background:var(--bg);overflow:hidden}
+#root{height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--bg);font-family:'Hiragino Kaku Gothic ProN','Noto Sans CJK JP','Meiryo',system-ui,sans-serif;font-size:14px;color:var(--text);overflow:hidden}
+.scrl{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.scrl::-webkit-scrollbar{width:4px}
+.scrl::-webkit-scrollbar-track{background:transparent}
+.scrl::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
+.pad{padding:12px 14px}
+.hdr{background:var(--surf);border-bottom:1px solid var(--border);padding:13px 14px;display:flex;align-items:center;gap:10px;flex-shrink:0;position:relative;z-index:10}
+.hdr h1{font-size:14px;font-weight:700;letter-spacing:.03em;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card{background:var(--surf);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;margin-bottom:10px}
+.card-hdr{padding:10px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card-body{padding:14px}
+.sec-title{padding:10px 14px 8px;font-size:11px;font-weight:700;letter-spacing:.1em;color:var(--text3);text-transform:uppercase;border-bottom:1px solid var(--border)}
+.btn{display:inline-flex;align-items:center;gap:5px;padding:7px 13px;border-radius:8px;border:none;font-size:13px;font-weight:600;cursor:pointer;transition:opacity .15s,transform .1s;font-family:inherit}
+.btn:active{transform:scale(.97)}
+.btn-blue{background:var(--accent);color:#fff}
+.btn-blue:hover{opacity:.9}
+.btn-green{background:#166534;color:#4ade80;border:1px solid #166534}
+.btn-green:hover{background:#14532d}
+.btn-amber{background:#78350f;color:#fbbf24;border:1px solid #78350f}
+.btn-amber:hover{background:#6c2d0b}
+.btn-red{background:#7f1d1d;color:#f87171;border:1px solid #7f1d1d}
+.btn-red:hover{background:#6b1919}
+.btn-ghost{background:var(--surf2);color:var(--text2);border:1px solid var(--border2)}
+.btn-ghost:hover{background:var(--surf3)}
+.btn-sm{padding:5px 10px;font-size:12px}
+.btn-xs{padding:3px 8px;font-size:11px;border-radius:6px}
+.inp{width:100%;background:var(--surf2);border:1px solid var(--border2);border-radius:8px;color:var(--text);padding:8px 11px;font-size:14px;font-family:inherit;outline:none;transition:border-color .15s}
+.inp:focus{border-color:var(--accent)}
+.inp::placeholder{color:var(--text3)}
+select.inp{appearance:none;padding-right:28px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M5 6L0 0h10z' fill='%234a5570'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+textarea.inp{resize:vertical;min-height:80px;line-height:1.5}
+.lbl{display:block;font-size:11px;color:var(--text3);margin-bottom:5px;font-weight:600;letter-spacing:.03em}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row{display:flex;align-items:center;gap:8px}
+.flex1{flex:1}
+.mt2{margin-top:8px}
+.mt3{margin-top:12px}
+.mb2{margin-bottom:8px}
+.mono{font-family:'SF Mono','Fira Code','Courier New',monospace}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700}
+.time-box{background:var(--surf2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;text-align:center}
+.time-val{font-family:'SF Mono','Fira Code',monospace;font-size:22px;font-weight:700;letter-spacing:.05em;color:var(--text)}
+.time-lbl{font-size:11px;color:var(--text3);margin-bottom:6px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.time-diff{font-size:11px;margin-top:4px;font-weight:600;font-family:monospace}
+.diff-late{color:#f87171}
+.diff-early{color:#4ade80}
+.diff-ok{color:var(--text3)}
+.prow{padding:11px 14px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;align-items:center;gap:10px;transition:background .12s}
+.prow:last-child{border-bottom:none}
+.prow:hover{background:var(--surf2)}
+.picon{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:15px;flex-shrink:0}
+.photo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.photo-wrap{position:relative;aspect-ratio:1}
+.photo-img{width:100%;height:100%;object-fit:cover;border-radius:7px;cursor:pointer;border:1px solid var(--border);display:block}
+.photo-del{position:absolute;top:3px;right:3px;background:rgba(0,0,0,.7);border:none;color:#fff;border-radius:50%;width:20px;height:20px;cursor:pointer;font-size:11px;display:flex;align-items:center;justify-content:center;line-height:1}
+.rec-item{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--surf2);border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.8);display:flex;align-items:flex-end;justify-content:center;z-index:100;padding-bottom:0}
+.modal{background:var(--surf);border:1px solid var(--border2);border-radius:14px 14px 0 0;width:100%;max-width:520px;max-height:88vh;display:flex;flex-direction:column}
+.modal-hdr{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:15px;flex-shrink:0}
+.modal-body{padding:16px;overflow-y:auto;flex:1}
+.modal-ftr{padding:12px 16px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;flex-shrink:0}
+.sres{padding:9px 11px;cursor:pointer;font-size:13px;color:var(--text2);border-bottom:1px solid var(--border);transition:background .1s;line-height:1.4}
+.sres:last-child{border-bottom:none}
+.sres:hover{background:var(--surf2);color:var(--text)}
+.empty{text-align:center;padding:40px 16px;color:var(--text3)}
+.lightbox{position:fixed;inset:0;background:rgba(0,0,0,.95);display:flex;align-items:center;justify-content:center;z-index:200;cursor:pointer}
+.lightbox img{max-width:95vw;max-height:95vh;object-fit:contain;border-radius:8px}
+.pulse{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.stay-bar{margin-top:10px;padding:9px 14px;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.2);border-radius:8px;text-align:center}
+.trip-item{background:var(--surf);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:10px;overflow:hidden;cursor:pointer;transition:border-color .15s}
+.trip-item:hover{border-color:var(--border2)}
+.chip{display:inline-flex;align-items:center;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;white-space:nowrap}
+.divider{height:1px;background:var(--border);margin:12px 0}
+.w100{width:100%}
+audio{filter:invert(0.85) hue-rotate(180deg);width:100%;height:32px;border-radius:6px}
+`;
+function Btn({
+  cls = "btn-ghost",
+  sm,
+  xs,
+  onClick,
+  disabled,
+  children,
+  style
+}) {
+  const sz = xs ? " btn-xs" : sm ? " btn-sm" : "";
+  return /*#__PURE__*/React.createElement("button", {
+    className: `btn ${cls}${sz}`,
+    onClick: onClick,
+    disabled: disabled,
+    style: style
+  }, children);
+}
+function Modal({
+  title,
+  onClose,
+  children,
+  footer
+}) {
+  return /*#__PURE__*/React.createElement("div", {
+    className: "modal-bg",
+    onClick: e => e.target === e.currentTarget && onClose()
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "modal"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "modal-hdr"
+  }, /*#__PURE__*/React.createElement("span", null, title), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: onClose
+  }, "\u2715")), /*#__PURE__*/React.createElement("div", {
+    className: "modal-body"
+  }, children), footer && /*#__PURE__*/React.createElement("div", {
+    className: "modal-ftr"
+  }, footer)));
+}
+const SRC_COLOR = {
+  "国土地理院": "#60a5fa",
+  "〒": "#4ade80",
+  "OSM": "#c084fc",
+  "現在地": "#fb923c",
+  "施設": "#f59e0b"
+};
+function AddrSearchModal({
+  onSelect,
+  onClose
+}) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [error, setError] = useState("");
+  const debRef = useRef(null);
+  useEffect(() => {
+    sg("addr:history").then(h => setHistory(h || []));
+  }, []);
+  const saveHistory = h => {
+    setHistory(h);
+    ss("addr:history", h);
+  };
+  const addToHistory = r => saveHistory([r, ...history.filter(x => x.address !== r.address)].slice(0, 10));
+  const doSearch = async query => {
+    if (!query.trim()) {
+      setResults([]);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    const res = await multiSearch(query.trim());
+    setResults(res);
+    if (res.length === 0) setError("「" + query.trim() + "」の結果が見つかりませんでした。別のキーワードや郵便番号をお試しください。");
+    setLoading(false);
+  };
+  const handleChange = val => {
+    setQ(val);
+    setError("");
+    clearTimeout(debRef.current);
+    if (val.length < 2) {
+      setResults([]);
+      return;
+    }
+    debRef.current = setTimeout(() => doSearch(val), 420);
+  };
+  const handleLocate = () => {
+    if (!navigator.geolocation) {
+      setError("このブラウザは位置情報に対応していません。住所を直接入力してください。");
+      return;
+    }
+    setLocating(true);
+    setError("");
+    navigator.geolocation.getCurrentPosition(async pos => {
+      const {
+        latitude: lat,
+        longitude: lng
+      } = pos.coords;
+      const addr = await reverseGeocode(lat, lng);
+      setLocating(false);
+      if (addr) {
+        const r = {
+          address: addr,
+          lat,
+          lng,
+          source: "現在地"
+        };
+        addToHistory(r);
+        onSelect(r);
+      } else setError("住所の変換に失敗しました。座標: " + lat.toFixed(5) + ", " + lng.toFixed(5));
+    }, err => {
+      setLocating(false);
+      if (err.code === 1) setError("位置情報へのアクセスが拒否されています。ブラウザの設定で許可してください。");else if (err.code === 2) setError("位置情報を取得できませんでした。電波状況を確認してください。");else setError("位置情報の取得がタイムアウトしました。もう一度お試しください。");
+    }, {
+      timeout: 10000,
+      enableHighAccuracy: true,
+      maximumAge: 0
+    });
+  };
+  const handlePick = r => {
+    addToHistory(r);
+    onSelect(r);
+  };
+  const isPostal = POSTAL_RE.test(q.trim());
+  const showList = results.length > 0 ? results : q.length < 2 ? history : [];
+  const isHistory = results.length === 0 && q.length < 2 && history.length > 0;
+  return /*#__PURE__*/React.createElement(Modal, {
+    title: "\u4F4F\u6240\u3092\u691C\u7D22",
+    onClose: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "row"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      position: "relative",
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    style: {
+      width: "100%",
+      paddingRight: isPostal ? 52 : 11
+    },
+    value: q,
+    onChange: e => handleChange(e.target.value),
+    placeholder: "\u5834\u6240\u540D\u30FB\u4F4F\u6240\u30FB\u90F5\u4FBF\u756A\u53F7\uFF08\u4F8B: 100-0001\uFF09",
+    onKeyDown: e => e.key === "Enter" && doSearch(q),
+    autoFocus: true
+  }), isPostal && /*#__PURE__*/React.createElement("span", {
+    style: {
+      position: "absolute",
+      right: 8,
+      top: "50%",
+      transform: "translateY(-50%)",
+      background: "rgba(74,222,128,.15)",
+      color: "#4ade80",
+      fontSize: 10,
+      fontWeight: 700,
+      padding: "2px 6px",
+      borderRadius: 6,
+      pointerEvents: "none"
+    }
+  }, "\u3012")), q && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => {
+      setQ("");
+      setResults([]);
+      setError("");
+    },
+    style: {
+      flexShrink: 0
+    }
+  }, "\u2715")), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-ghost",
+    style: {
+      width: "100%",
+      justifyContent: "center",
+      gap: 6
+    },
+    onClick: handleLocate,
+    disabled: locating || loading
+  }, locating ? /*#__PURE__*/React.createElement("span", {
+    className: "pulse",
+    style: {
+      color: "var(--text2)"
+    }
+  }, "\uD83D\uDCCD \u53D6\u5F97\u4E2D\u2026") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", null, "\uD83D\uDCCD"), /*#__PURE__*/React.createElement("span", null, "\u73FE\u5728\u5730\u304B\u3089\u4F4F\u6240\u3092\u53D6\u5F97"))), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-ghost",
+    style: {
+      width: "100%",
+      justifyContent: "center",
+      gap: 6
+    },
+    onClick: () => window.open(`https://www.google.com/maps/search/${encodeURIComponent(q || '')}`, '_blank')
+  }, /*#__PURE__*/React.createElement("span", null, "\uD83D\uDDFA"), /*#__PURE__*/React.createElement("span", null, "Google\u30DE\u30C3\u30D7\u3067\u691C\u7D22\u3057\u3066\u78BA\u8A8D")), loading && /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      padding: "8px 0",
+      color: "var(--text3)",
+      fontSize: 13,
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "pulse"
+  }, "\u25CF"), isPostal ? "郵便番号を検索中…" : "住所・施設名を検索中…（施設名は15秒ほどかかる場合があります）"), error && !loading && /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "8px 10px",
+      background: "rgba(248,113,113,.08)",
+      border: "1px solid rgba(248,113,113,.2)",
+      borderRadius: 8,
+      color: "var(--red)",
+      fontSize: 13,
+      textAlign: "center"
+    }
+  }, error), isHistory && !loading && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between"
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "\u6700\u8FD1\u306E\u691C\u7D22"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => saveHistory([])
+  }, "\u30AF\u30EA\u30A2")), !loading && showList.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "card",
+    style: {
+      marginBottom: 0,
+      maxHeight: 320,
+      overflowY: "auto"
+    }
+  }, showList.map((r, i) => {
+    const c = SRC_COLOR[r.source] || "#8b95b0";
+    return /*#__PURE__*/React.createElement("div", {
+      key: i,
+      className: "sres",
+      style: {
+        display: "flex",
+        alignItems: "flex-start",
+        gap: 8
+      },
+      onClick: () => handlePick(r)
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 0
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginBottom: 4,
+        lineHeight: 1.45,
+        color: "var(--text)"
+      }
+    }, r.address), /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 6
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "badge",
+      style: {
+        background: `${c}22`,
+        color: c,
+        fontSize: 10,
+        fontWeight: 700
+      }
+    }, r.source), r.lat != null && /*#__PURE__*/React.createElement("span", {
+      className: "mono",
+      style: {
+        fontSize: 10,
+        color: "var(--text3)"
+      }
+    }, r.lat.toFixed(4), ", ", r.lng.toFixed(4)))), /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: "var(--text3)",
+        fontSize: 16,
+        lineHeight: 1,
+        marginTop: 2
+      }
+    }, "\u203A"));
+  })), !loading && !error && showList.length === 0 && q.length >= 2 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      padding: "20px 0",
+      color: "var(--text3)"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13
+    }
+  }, "\u7D50\u679C\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3067\u3057\u305F"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      marginTop: 5
+    }
+  }, "\u5225\u306E\u30AD\u30FC\u30EF\u30FC\u30C9\u3084\u90F5\u4FBF\u756A\u53F7\u3067\u8A66\u3057\u3066\u304F\u3060\u3055\u3044")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "10px 0 0",
+      borderTop: "1px solid var(--border)",
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap"
+    }
+  }, [{
+    c: "#60a5fa",
+    s: "国土地理院"
+  }, {
+    c: "#4ade80",
+    s: "〒 郵便番号"
+  }, {
+    c: "#c084fc",
+    s: "OSM"
+  }, {
+    c: "#f59e0b",
+    s: "施設名"
+  }].map(({
+    c,
+    s
+  }) => /*#__PURE__*/React.createElement("span", {
+    key: s,
+    className: "badge",
+    style: {
+      background: `${c}18`,
+      color: c,
+      fontSize: 10
+    }
+  }, s)), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 10,
+      color: "var(--text3)",
+      marginLeft: "auto",
+      alignSelf: "center"
+    }
+  }, "4\u30BD\u30FC\u30B9\u4E26\u884C\u691C\u7D22"))));
+}
+function TravelerMasterModal({
+  onClose
+}) {
+  const [travelers, setTravelers] = useState([]);
+  const [form, setForm] = useState({
+    name: "",
+    dept: ""
+  });
+  const [editId, setEditId] = useState(null);
+  const [confirmId, setConfirmId] = useState(null);
+  useEffect(() => {
+    loadTravelers().then(setTravelers);
+  }, []);
+  const save = async list => {
+    setTravelers(list);
+    await saveTravelers(list);
+  };
+  const add = () => {
+    if (!form.name.trim()) return;
+    const list = editId ? travelers.map(t => t.id === editId ? {
+      ...t,
+      ...form
+    } : t) : [...travelers, {
+      id: uid(),
+      name: form.name.trim(),
+      dept: form.dept.trim()
+    }];
+    save(list);
+    setForm({
+      name: "",
+      dept: ""
+    });
+    setEditId(null);
+  };
+  const startEdit = t => {
+    setForm({
+      name: t.name,
+      dept: t.dept
+    });
+    setEditId(t.id);
+  };
+  const cancelEdit = () => {
+    setForm({
+      name: "",
+      dept: ""
+    });
+    setEditId(null);
+  };
+  return /*#__PURE__*/React.createElement(Modal, {
+    title: "\uD83D\uDC64 \u51FA\u5F35\u8005\u30DE\u30B9\u30BF",
+    onClose: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "var(--surf2)",
+      borderRadius: 9,
+      padding: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      fontWeight: 700,
+      color: "var(--text3)",
+      marginBottom: 8
+    }
+  }, editId ? "✏ 編集" : "＋ 新規追加"), /*#__PURE__*/React.createElement("div", {
+    className: "g2",
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u6C0F\u540D *"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: form.name,
+    onChange: e => setForm(f => ({
+      ...f,
+      name: e.target.value
+    })),
+    placeholder: "\u5C71\u7530 \u592A\u90CE",
+    onKeyDown: e => e.key === "Enter" && add(),
+    autoFocus: true
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u90E8\u7F72"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: form.dept,
+    onChange: e => setForm(f => ({
+      ...f,
+      dept: e.target.value
+    })),
+    placeholder: "\u55B6\u696D\u90E8",
+    onKeyDown: e => e.key === "Enter" && add()
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-blue",
+    sm: true,
+    onClick: add,
+    disabled: !form.name.trim(),
+    style: {
+      flex: 1,
+      justifyContent: "center"
+    }
+  }, editId ? "更新" : "追加"), editId && /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: cancelEdit
+  }, "\u30AD\u30E3\u30F3\u30BB\u30EB"))), /*#__PURE__*/React.createElement("div", {
+    className: "card",
+    style: {
+      marginBottom: 0,
+      maxHeight: 320,
+      overflowY: "auto"
+    }
+  }, travelers.length === 0 && /*#__PURE__*/React.createElement("div", {
+    className: "empty",
+    style: {
+      padding: 24
+    }
+  }, /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13
+    }
+  }, "\u51FA\u5F35\u8005\u304C\u767B\u9332\u3055\u308C\u3066\u3044\u307E\u305B\u3093")), travelers.map(t => /*#__PURE__*/React.createElement("div", {
+    key: t.id,
+    style: {
+      padding: "10px 14px",
+      borderBottom: "1px solid var(--border)",
+      display: "flex",
+      alignItems: "center",
+      gap: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 700,
+      fontSize: 14
+    }
+  }, t.name), t.dept && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "var(--text3)",
+      marginTop: 1
+    }
+  }, t.dept)), confirmId === t.id ? /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 5
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: "var(--text2)"
+    }
+  }, "\u524A\u9664\uFF1F"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-red",
+    onClick: () => {
+      save(travelers.filter(x => x.id !== t.id));
+      setConfirmId(null);
+    }
+  }, "\u306F\u3044"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setConfirmId(null)
+  }, "\u3044\u3044\u3048")) : /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => startEdit(t)
+  }, "\u270F"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setConfirmId(t.id)
+  }, "\uD83D\uDDD1"))))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      textAlign: "center"
+    }
+  }, travelers.length, "\u540D\u767B\u9332\u6E08\u307F")));
+}
+function TravelerPicker({
+  selected,
+  onChange,
+  travelers,
+  onOpenMaster
+}) {
+  if (travelers.length === 0) return /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      padding: "10px 0"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 13,
+      color: "var(--text3)"
+    }
+  }, "\u51FA\u5F35\u8005\u304C\u672A\u767B\u9332\u3067\u3059\u3002"), /*#__PURE__*/React.createElement("button", {
+    onClick: onOpenMaster,
+    style: {
+      background: "none",
+      border: "none",
+      color: "var(--accent)",
+      fontSize: 13,
+      cursor: "pointer",
+      textDecoration: "underline",
+      marginLeft: 4
+    }
+  }, "\u30DE\u30B9\u30BF\u767B\u9332"));
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: 6
+    }
+  }, travelers.map(t => {
+    const on = selected.includes(t.id);
+    return /*#__PURE__*/React.createElement("div", {
+      key: t.id,
+      onClick: () => onChange(on ? selected.filter(i => i !== t.id) : [...selected, t.id]),
+      style: {
+        padding: "6px 12px",
+        borderRadius: 20,
+        cursor: "pointer",
+        fontSize: 13,
+        fontWeight: 600,
+        border: `1px solid ${on ? "var(--accent)" : "var(--border2)"}`,
+        background: on ? "rgba(59,130,246,.15)" : "var(--surf2)",
+        color: on ? "var(--accent)" : "var(--text2)",
+        transition: "all .12s",
+        userSelect: "none"
+      }
+    }, on && /*#__PURE__*/React.createElement("span", {
+      style: {
+        marginRight: 4
+      }
+    }, "\u2713"), t.name, t.dept && /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        opacity: .6,
+        marginLeft: 4
+      }
+    }, t.dept));
+  })), travelers.length > 0 && /*#__PURE__*/React.createElement("button", {
+    onClick: onOpenMaster,
+    style: {
+      background: "none",
+      border: "none",
+      color: "var(--text3)",
+      fontSize: 11,
+      cursor: "pointer",
+      marginTop: 6,
+      textDecoration: "underline"
+    }
+  }, "\uFF0B \u30DE\u30B9\u30BF\u7BA1\u7406"));
+}
+function PackingMasterModal({
+  onClose
+}) {
+  const [master, setMaster] = useState({
+    bags: []
+  });
+  const [newBag, setNewBag] = useState("");
+  const [newItem, setNewItem] = useState({});
+  const [editBagId, setEditBagId] = useState(null);
+  const [editBagName, setEditBagName] = useState("");
+  const [confirmBagId, setConfirmBagId] = useState(null);
+  useEffect(() => {
+    loadPackingMaster().then(setMaster);
+  }, []);
+  const save = async m => {
+    setMaster(m);
+    await savePackingMaster(m);
+  };
+  const addBag = () => {
+    if (!newBag.trim()) return;
+    save({
+      ...master,
+      bags: [...master.bags, {
+        id: uid(),
+        name: newBag.trim(),
+        items: []
+      }]
+    });
+    setNewBag("");
+  };
+  const renameBag = id => {
+    save({
+      ...master,
+      bags: master.bags.map(b => b.id === id ? {
+        ...b,
+        name: editBagName
+      } : b)
+    });
+    setEditBagId(null);
+  };
+  const removeBag = id => {
+    save({
+      ...master,
+      bags: master.bags.filter(b => b.id !== id)
+    });
+    setConfirmBagId(null);
+  };
+  const addItem = bagId => {
+    const text = (newItem[bagId] || "").trim();
+    if (!text) return;
+    save({
+      ...master,
+      bags: master.bags.map(b => b.id === bagId ? {
+        ...b,
+        items: [...b.items, {
+          id: uid(),
+          text
+        }]
+      } : b)
+    });
+    setNewItem({
+      ...newItem,
+      [bagId]: ""
+    });
+  };
+  const removeItem = (bagId, itemId) => {
+    save({
+      ...master,
+      bags: master.bags.map(b => b.id === bagId ? {
+        ...b,
+        items: b.items.filter(i => i.id !== itemId)
+      } : b)
+    });
+  };
+  return /*#__PURE__*/React.createElement(Modal, {
+    title: "\uD83C\uDF92 \u6301\u3061\u7269\u30DE\u30B9\u30BF",
+    onClose: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "row"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    value: newBag,
+    onChange: e => setNewBag(e.target.value),
+    placeholder: "\u30D0\u30C3\u30B0\u30FB\u30AB\u30C6\u30B4\u30EA\u540D\uFF08\u4F8B: \u8ECA\u8F09\u54C1\uFF09",
+    onKeyDown: e => e.key === "Enter" && addBag(),
+    autoFocus: true
+  }), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-blue",
+    sm: true,
+    onClick: addBag,
+    disabled: !newBag.trim()
+  }, "\u8FFD\u52A0")), master.bags.length === 0 && /*#__PURE__*/React.createElement("div", {
+    className: "empty",
+    style: {
+      padding: 20
+    }
+  }, /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13
+    }
+  }, "\u30D0\u30C3\u30B0\u3092\u8FFD\u52A0\u3057\u3066\u304F\u3060\u3055\u3044")), master.bags.map(bag => /*#__PURE__*/React.createElement("div", {
+    key: bag.id,
+    className: "card",
+    style: {
+      marginBottom: 0
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "8px 12px",
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      borderBottom: "1px solid var(--border)"
+    }
+  }, editBagId === bag.id ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    value: editBagName,
+    onChange: e => setEditBagName(e.target.value),
+    onKeyDown: e => e.key === "Enter" && renameBag(bag.id),
+    autoFocus: true,
+    style: {
+      fontSize: 13
+    }
+  }), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-blue",
+    onClick: () => renameBag(bag.id)
+  }, "\u4FDD\u5B58"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setEditBagId(null)
+  }, "\u2715")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontWeight: 700,
+      flex: 1
+    }
+  }, "\uD83C\uDF92 ", bag.name), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)"
+    }
+  }, bag.items.length, "\u70B9"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => {
+      setEditBagId(bag.id);
+      setEditBagName(bag.name);
+    }
+  }, "\u270F"), confirmBagId === bag.id ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-red",
+    onClick: () => removeBag(bag.id)
+  }, "\u524A\u9664"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setConfirmBagId(null)
+  }, "\u3044\u3044\u3048")) : /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setConfirmBagId(bag.id)
+  }, "\uD83D\uDDD1"))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "8px 12px"
+    }
+  }, bag.items.map(item => /*#__PURE__*/React.createElement("div", {
+    key: item.id,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 6,
+      padding: "4px 0",
+      borderBottom: "1px solid var(--border)"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      flex: 1,
+      fontSize: 13
+    }
+  }, "\u25A1 ", item.text), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => removeItem(bag.id, item.id)
+  }, "\u2715"))), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      marginTop: 6,
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    style: {
+      fontSize: 12
+    },
+    value: newItem[bag.id] || "",
+    onChange: e => setNewItem({
+      ...newItem,
+      [bag.id]: e.target.value
+    }),
+    placeholder: "\u30A2\u30A4\u30C6\u30E0\u3092\u8FFD\u52A0...",
+    onKeyDown: e => e.key === "Enter" && addItem(bag.id)
+  }), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-blue",
+    onClick: () => addItem(bag.id),
+    disabled: !(newItem[bag.id] || "").trim()
+  }, "\uFF0B"))))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      textAlign: "center"
+    }
+  }, "\u65B0\u898F\u51FA\u5F35\u4F5C\u6210\u6642\u306B\u3053\u306E\u30EA\u30B9\u30C8\u304C\u81EA\u52D5\u30B3\u30D4\u30FC\u3055\u308C\u307E\u3059")));
+}
+function TripChecklist({
+  checklist,
+  onUpdate,
+  onOpenMaster
+}) {
+  const [newItem, setNewItem] = useState({});
+  if (!checklist || !checklist.bags || checklist.bags.length === 0) return /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "12px 14px",
+      textAlign: "center",
+      color: "var(--text3)",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("p", null, "\u6301\u3061\u7269\u30EA\u30B9\u30C8\u304C\u3042\u308A\u307E\u305B\u3093"), /*#__PURE__*/React.createElement("button", {
+    onClick: onOpenMaster,
+    style: {
+      background: "none",
+      border: "none",
+      color: "var(--accent)",
+      fontSize: 13,
+      cursor: "pointer",
+      marginTop: 6,
+      textDecoration: "underline"
+    }
+  }, "\u30DE\u30B9\u30BF\u3092\u767B\u9332\u3057\u3066\u518D\u9069\u7528"));
+  const toggle = (bagId, itemId) => {
+    onUpdate({
+      ...checklist,
+      bags: checklist.bags.map(b => b.id === bagId ? {
+        ...b,
+        items: b.items.map(i => i.id === itemId ? {
+          ...i,
+          checked: !i.checked
+        } : i)
+      } : b)
+    });
+  };
+  const addItem = bagId => {
+    const text = (newItem[bagId] || "").trim();
+    if (!text) return;
+    onUpdate({
+      ...checklist,
+      bags: checklist.bags.map(b => b.id === bagId ? {
+        ...b,
+        items: [...b.items, {
+          id: uid(),
+          text,
+          checked: false,
+          master: false
+        }]
+      } : b)
+    });
+    setNewItem({
+      ...newItem,
+      [bagId]: ""
+    });
+  };
+  const removeItem = (bagId, itemId) => {
+    onUpdate({
+      ...checklist,
+      bags: checklist.bags.map(b => b.id === bagId ? {
+        ...b,
+        items: b.items.filter(i => i.id !== itemId)
+      } : b)
+    });
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 0
+    }
+  }, checklist.bags.map((bag, bi) => {
+    const total = bag.items.length;
+    const checked = bag.items.filter(i => i.checked).length;
+    const allDone = total > 0 && checked === total;
+    return /*#__PURE__*/React.createElement("div", {
+      key: bag.id,
+      style: {
+        borderBottom: bi < checklist.bags.length - 1 ? "1px solid var(--border)" : "none"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "8px 14px",
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        background: "var(--surf2)"
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        fontSize: 13,
+        flex: 1
+      }
+    }, "\uD83C\uDF92 ", bag.name), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        color: allDone ? "var(--green)" : "var(--text3)",
+        fontWeight: 700
+      }
+    }, checked, "/", total), allDone && /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        color: "var(--green)"
+      }
+    }, "\u2713 \u5B8C\u4E86")), bag.items.map(item => /*#__PURE__*/React.createElement("div", {
+      key: item.id,
+      onClick: () => toggle(bag.id, item.id),
+      style: {
+        padding: "9px 14px",
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        cursor: "pointer",
+        borderTop: "1px solid var(--border)",
+        background: item.checked ? "rgba(74,222,128,.04)" : "transparent",
+        transition: "background .12s"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        width: 18,
+        height: 18,
+        borderRadius: 4,
+        border: `2px solid ${item.checked ? "var(--green)" : "var(--border2)"}`,
+        background: item.checked ? "var(--green)" : "transparent",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+        transition: "all .15s"
+      }
+    }, item.checked && /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: "#0c0f1a",
+        fontSize: 12,
+        fontWeight: 900,
+        lineHeight: 1
+      }
+    }, "\u2713")), /*#__PURE__*/React.createElement("span", {
+      style: {
+        flex: 1,
+        fontSize: 13,
+        textDecoration: item.checked ? "line-through" : "none",
+        color: item.checked ? "var(--text3)" : "var(--text)"
+      }
+    }, item.text), !item.master && /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 10,
+        background: "rgba(251,146,60,.15)",
+        color: "#fb923c",
+        padding: "1px 5px",
+        borderRadius: 4
+      }
+    }, "\u4ECA\u56DE"), /*#__PURE__*/React.createElement("span", {
+      onClick: e => {
+        e.stopPropagation();
+        removeItem(bag.id, item.id);
+      },
+      style: {
+        color: "var(--text3)",
+        fontSize: 14,
+        padding: "0 2px",
+        cursor: "pointer"
+      }
+    }, "\u2715"))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "6px 14px 10px",
+        display: "flex",
+        gap: 6
+      },
+      onClick: e => e.stopPropagation()
+    }, /*#__PURE__*/React.createElement("input", {
+      className: "inp flex1",
+      style: {
+        fontSize: 12
+      },
+      value: newItem[bag.id] || "",
+      onChange: e => setNewItem({
+        ...newItem,
+        [bag.id]: e.target.value
+      }),
+      placeholder: "\u4ECA\u56DE\u3060\u3051\u8FFD\u52A0...",
+      onKeyDown: e => e.key === "Enter" && addItem(bag.id)
+    }), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-ghost",
+      onClick: () => addItem(bag.id),
+      disabled: !(newItem[bag.id] || "").trim()
+    }, "\uFF0B")));
+  }));
+}
+function TripList({
+  trips,
+  travelers,
+  onCreate,
+  onSelect,
+  onRemove,
+  onOpenMaster,
+  onOpenPacking,
+  onExportAll,
+  onImport
+}) {
+  const [confirmId, setConfirmId] = useState(null);
+  const [tab, setTab] = useState("active");
+  const sorted = [...trips].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const active = sorted.filter(t => t.status !== "completed");
+  const done = sorted.filter(t => t.status === "completed");
+  const list = tab === "active" ? active : done;
+  const tabStyle = t => ({
+    flex: 1,
+    padding: "8px 0",
+    textAlign: "center",
+    fontSize: 13,
+    fontWeight: 700,
+    cursor: "pointer",
+    borderRadius: 7,
+    transition: "all .15s",
+    background: tab === t ? "var(--surf3)" : "transparent",
+    color: tab === t ? "var(--text)" : "var(--text3)",
+    border: "none"
+  });
+  const TripCard = ({
+    t
+  }) => {
+    const st = STATUS[t.status] || STATUS.planned;
+    const tripTravelers = (t.travelerIds || []).map(id => travelers.find(x => x.id === id)).filter(Boolean);
+    return /*#__PURE__*/React.createElement("div", {
+      className: "trip-item",
+      onClick: () => onSelect(t.id)
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "11px 14px",
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        justifyContent: "space-between"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 0
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "row",
+      style: {
+        gap: 7,
+        marginBottom: 4
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "badge",
+      style: {
+        background: st.bg,
+        color: st.color
+      }
+    }, st.label), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        fontSize: 15,
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap"
+      }
+    }, t.name)), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 12,
+        color: "var(--text3)",
+        display: "flex",
+        gap: 8,
+        flexWrap: "wrap"
+      }
+    }, /*#__PURE__*/React.createElement("span", null, fmtDate(t.date), t.points?.length ? ` · ${t.points.length}地点` : ""), tripTravelers.length > 0 && /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: "var(--text2)"
+      }
+    }, "\uD83D\uDC64 ", tripTravelers.map(x => x.name).join("・")))), confirmId === t.id ? /*#__PURE__*/React.createElement("div", {
+      className: "row",
+      style: {
+        gap: 6,
+        flexShrink: 0
+      },
+      onClick: e => e.stopPropagation()
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 12,
+        color: "var(--text2)"
+      }
+    }, "\u524A\u9664\u3057\u307E\u3059\u304B\uFF1F"), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-red",
+      onClick: () => {
+        setConfirmId(null);
+        onRemove(t.id);
+      }
+    }, "\u306F\u3044"), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => setConfirmId(null)
+    }, "\u3044\u3044\u3048")) : /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: e => {
+        e.stopPropagation();
+        setConfirmId(t.id);
+      },
+      style: {
+        flexShrink: 0
+      }
+    }, "\uD83D\uDDD1")), t.points?.length > 0 && /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "8px 14px",
+        borderTop: "1px solid var(--border)",
+        display: "flex",
+        gap: 5,
+        flexWrap: "wrap"
+      }
+    }, t.points.map(p => /*#__PURE__*/React.createElement("span", {
+      key: p.id,
+      className: "chip",
+      style: {
+        background: PT[p.type]?.bg,
+        color: PT[p.type]?.color
+      }
+    }, PT[p.type]?.icon, " ", p.name || "未設定"))));
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "pad"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "row mb2",
+    style: {
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "var(--text3)",
+      fontSize: 12
+    }
+  }, trips.length, "\u4EF6\u306E\u51FA\u5F35"), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 5,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: onOpenMaster
+  }, "\uD83D\uDC64 \u51FA\u5F35\u8005"), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: onOpenPacking
+  }, "\uD83C\uDF92 \u6301\u3061\u7269"), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: onImport
+  }, "\u2B07 \u8AAD\u8FBC"), trips.length > 0 && /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: onExportAll
+  }, "\u2B06 \u5168\u5171\u6709"), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-blue",
+    sm: true,
+    onClick: onCreate
+  }, "\uFF0B \u65B0\u898F\u51FA\u5F35"))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 4,
+      background: "var(--surf2)",
+      padding: 4,
+      borderRadius: 9,
+      marginBottom: 12
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: tabStyle("active"),
+    onClick: () => setTab("active")
+  }, "\u9032\u884C\u4E2D\u30FB\u4E88\u5B9A ", active.length > 0 && /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11,
+      opacity: .7
+    }
+  }, "(", active.length, ")")), /*#__PURE__*/React.createElement("button", {
+    style: tabStyle("done"),
+    onClick: () => setTab("done")
+  }, "\u5B8C\u4E86\u6E08\u307F ", done.length > 0 && /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11,
+      opacity: .7
+    }
+  }, "(", done.length, ")"))), list.length === 0 && /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 36,
+      marginBottom: 12
+    }
+  }, tab === "active" ? "✈" : "✓"), /*#__PURE__*/React.createElement("p", null, tab === "active" ? "出張がありません" : "完了した出張はありません"), tab === "active" && /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      marginTop: 6,
+      color: "var(--text3)"
+    }
+  }, "\u4E0A\u306E\u30DC\u30BF\u30F3\u3067\u51FA\u5F35\u3092\u4F5C\u6210\u3057\u3066\u304F\u3060\u3055\u3044")), list.map(t => /*#__PURE__*/React.createElement(TripCard, {
+    key: t.id,
+    t: t
+  })));
+}
+function NewTripModal({
+  onClose,
+  onCreate,
+  travelers,
+  onOpenMaster
+}) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [f, setF] = useState({
+    name: "",
+    date: today,
+    travelerIds: []
+  });
+  return /*#__PURE__*/React.createElement(Modal, {
+    title: "\u65B0\u898F\u51FA\u5F35\u3092\u4F5C\u6210",
+    onClose: onClose,
+    footer: /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Btn, {
+      onClick: onClose
+    }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), /*#__PURE__*/React.createElement(Btn, {
+      cls: "btn-blue",
+      onClick: () => onCreate(f),
+      disabled: !f.name.trim()
+    }, "\u4F5C\u6210"))
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u51FA\u5F35\u540D *"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: f.name,
+    onChange: e => setF({
+      ...f,
+      name: e.target.value
+    }),
+    placeholder: "\u4F8B: \u6771\u4EAC\u51FA\u5F35 2026\u5E745\u6708",
+    autoFocus: true
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u65E5\u4ED8"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "date",
+    value: f.date,
+    onChange: e => setF({
+      ...f,
+      date: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u51FA\u5F35\u8005"), /*#__PURE__*/React.createElement(TravelerPicker, {
+    selected: f.travelerIds,
+    onChange: ids => setF({
+      ...f,
+      travelerIds: ids
+    }),
+    travelers: travelers,
+    onOpenMaster: onOpenMaster
+  }))));
+}
+function AddPointModal({
+  onClose,
+  onAdd
+}) {
+  const [f, setF] = useState({
+    type: "visit",
+    name: "",
+    address: "",
+    lat: null,
+    lng: null,
+    plannedArrival: "",
+    plannedDeparture: ""
+  });
+  const [showAddr, setShowAddr] = useState(false);
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Modal, {
+    title: "\u5730\u70B9\u3092\u8FFD\u52A0",
+    onClose: onClose,
+    footer: /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Btn, {
+      onClick: onClose
+    }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), /*#__PURE__*/React.createElement(Btn, {
+      cls: "btn-blue",
+      onClick: () => onAdd(f),
+      disabled: !f.name.trim()
+    }, "\u8FFD\u52A0"))
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u7A2E\u5225"), /*#__PURE__*/React.createElement("select", {
+    className: "inp",
+    value: f.type,
+    onChange: e => setF({
+      ...f,
+      type: e.target.value
+    })
+  }, Object.entries(PT).map(([k, v]) => /*#__PURE__*/React.createElement("option", {
+    key: k,
+    value: k
+  }, v.icon, " ", v.label)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u5834\u6240\u540D *"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: f.name,
+    onChange: e => setF({
+      ...f,
+      name: e.target.value
+    }),
+    placeholder: "\u4F1A\u793E\u540D\u30FB\u65BD\u8A2D\u540D\u306A\u3069"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4F4F\u6240"), /*#__PURE__*/React.createElement("div", {
+    className: "row"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    value: f.address,
+    onChange: e => setF({
+      ...f,
+      address: e.target.value,
+      lat: null,
+      lng: null
+    }),
+    placeholder: "\u4F4F\u6240\uFF08\u4EFB\u610F\uFF09"
+  }), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: () => setShowAddr(true)
+  }, "\uD83D\uDD0D")), f.lat && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      marginTop: 4
+    },
+    className: "mono"
+  }, "\uD83D\uDCE1 ", f.lat.toFixed(5), ", ", f.lng.toFixed(5))), f.type !== "waypoint" && /*#__PURE__*/React.createElement("div", {
+    className: "g2"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u5230\u7740"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: f.plannedArrival,
+    onChange: e => setF({
+      ...f,
+      plannedArrival: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u51FA\u767A"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: f.plannedDeparture,
+    onChange: e => setF({
+      ...f,
+      plannedDeparture: e.target.value
+    })
+  }))), f.type === "waypoint" && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u901A\u904E\u6642\u523B"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: f.plannedArrival,
+    onChange: e => setF({
+      ...f,
+      plannedArrival: e.target.value
+    })
+  })))), showAddr && /*#__PURE__*/React.createElement(AddrSearchModal, {
+    onSelect: r => {
+      setF({
+        ...f,
+        address: r.address,
+        lat: r.lat,
+        lng: r.lng
+      });
+      setShowAddr(false);
+    },
+    onClose: () => setShowAddr(false)
+  }));
+}
+function EditPointModal({
+  point,
+  onClose,
+  onSave
+}) {
+  const [f, setF] = useState({
+    type: point.type,
+    name: point.name || "",
+    address: point.address || "",
+    lat: point.lat || null,
+    lng: point.lng || null,
+    plannedArrival: point.plannedArrival || "",
+    plannedDeparture: point.plannedDeparture || ""
+  });
+  const [showAddr, setShowAddr] = useState(false);
+  const isWaypoint = f.type === "waypoint";
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Modal, {
+    title: "\u5730\u70B9\u3092\u7DE8\u96C6",
+    onClose: onClose,
+    footer: /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Btn, {
+      onClick: onClose
+    }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), /*#__PURE__*/React.createElement(Btn, {
+      cls: "btn-blue",
+      onClick: () => onSave(f),
+      disabled: !f.name.trim()
+    }, "\u4FDD\u5B58"))
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u7A2E\u5225"), /*#__PURE__*/React.createElement("select", {
+    className: "inp",
+    value: f.type,
+    onChange: e => setF({
+      ...f,
+      type: e.target.value
+    })
+  }, Object.entries(PT).map(([k, v]) => /*#__PURE__*/React.createElement("option", {
+    key: k,
+    value: k
+  }, v.icon, " ", v.label)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u5834\u6240\u540D *"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: f.name,
+    onChange: e => setF({
+      ...f,
+      name: e.target.value
+    }),
+    autoFocus: true
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4F4F\u6240"), /*#__PURE__*/React.createElement("div", {
+    className: "row"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    value: f.address,
+    onChange: e => setF({
+      ...f,
+      address: e.target.value,
+      lat: null,
+      lng: null
+    }),
+    placeholder: "\u4F4F\u6240\uFF08\u4EFB\u610F\uFF09"
+  }), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: () => setShowAddr(true)
+  }, "\uD83D\uDD0D")), f.lat && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      marginTop: 4
+    },
+    className: "mono"
+  }, "\uD83D\uDCE1 ", f.lat.toFixed(5), ", ", f.lng.toFixed(5))), isWaypoint ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u901A\u904E\u6642\u523B"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: f.plannedArrival,
+    onChange: e => setF({
+      ...f,
+      plannedArrival: e.target.value
+    })
+  })) : /*#__PURE__*/React.createElement("div", {
+    className: "g2"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, f.type === "departure" ? "予定 出発" : "予定 到着"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: f.plannedArrival,
+    onChange: e => setF({
+      ...f,
+      plannedArrival: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, f.type === "arrival" ? "予定 到着" : "予定 出発"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: f.plannedDeparture,
+    onChange: e => setF({
+      ...f,
+      plannedDeparture: e.target.value
+    })
+  }))))), showAddr && /*#__PURE__*/React.createElement(AddrSearchModal, {
+    onSelect: r => {
+      setF({
+        ...f,
+        address: r.address,
+        lat: r.lat,
+        lng: r.lng
+      });
+      setShowAddr(false);
+    },
+    onClose: () => setShowAddr(false)
+  }));
+}
+function TripDetail({
+  trip,
+  travelers,
+  onBack,
+  onUpdate,
+  onSelectPoint,
+  onOpenMaster
+}) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [editingPoint, setEditingPoint] = useState(null);
+  const [editingTrip, setEditingTrip] = useState(false);
+  const [tripEdit, setTripEdit] = useState({
+    name: trip.name,
+    date: trip.date
+  });
+  const [confirmPtId, setConfirmPtId] = useState(null);
+  const [showPacking, setShowPacking] = useState(false);
+  const addPoint = f => {
+    const p = {
+      id: uid(),
+      type: f.type,
+      name: f.name,
+      address: f.address,
+      lat: f.lat || null,
+      lng: f.lng || null,
+      plannedArrival: f.plannedArrival,
+      plannedDeparture: f.plannedDeparture,
+      actualArrival: null,
+      actualDeparture: null,
+      actualPassage: null,
+      stayDuration: null,
+      memo: ""
+    };
+    onUpdate({
+      ...trip,
+      points: [...(trip.points || []), p]
+    });
+    setShowAdd(false);
+  };
+  const saveEdit = f => {
+    onUpdate({
+      ...trip,
+      points: trip.points.map(p => p.id === editingPoint.id ? {
+        ...p,
+        type: f.type,
+        name: f.name,
+        address: f.address,
+        lat: f.lat,
+        lng: f.lng,
+        plannedArrival: f.plannedArrival,
+        plannedDeparture: f.plannedDeparture
+      } : p)
+    });
+    setEditingPoint(null);
+  };
+  const movePoint = (id, dir) => {
+    const pts = [...trip.points];
+    const i = pts.findIndex(p => p.id === id);
+    const j = i + dir;
+    if (j < 0 || j >= pts.length) return;
+    [pts[i], pts[j]] = [pts[j], pts[i]];
+    onUpdate({
+      ...trip,
+      points: pts
+    });
+  };
+  const removePoint = id => {
+    onUpdate({
+      ...trip,
+      points: trip.points.filter(p => p.id !== id)
+    });
+    setConfirmPtId(null);
+  };
+  const setStatus = s => onUpdate({
+    ...trip,
+    status: s
+  });
+  const pts = trip.points || [];
+  const done = pts.filter(p => p.actualArrival || p.actualDeparture || p.actualPassage).length;
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "pad"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "card-hdr"
+  }, editingTrip ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: tripEdit.name,
+    onChange: e => setTripEdit(p => ({
+      ...p,
+      name: e.target.value
+    })),
+    placeholder: "\u51FA\u5F35\u540D",
+    autoFocus: true,
+    style: {
+      fontSize: 15,
+      fontWeight: 700
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    type: "date",
+    value: tripEdit.date,
+    onChange: e => setTripEdit(p => ({
+      ...p,
+      date: e.target.value
+    }))
+  }), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-blue",
+    sm: true,
+    disabled: !tripEdit.name.trim(),
+    onClick: () => {
+      onUpdate({
+        ...trip,
+        ...tripEdit
+      });
+      setEditingTrip(false);
+    }
+  }, "\u4FDD\u5B58"), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: () => {
+      setTripEdit({
+        name: trip.name,
+        date: trip.date
+      });
+      setEditingTrip(false);
+    }
+  }, "\u30AD\u30E3\u30F3\u30BB\u30EB"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 700,
+      fontSize: 15,
+      marginBottom: 3
+    }
+  }, trip.name), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "var(--text3)"
+    }
+  }, fmtDate(trip.date))), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => {
+      setTripEdit({
+        name: trip.name,
+        date: trip.date
+      });
+      setEditingTrip(true);
+    }
+  }, "\u270F"), trip.status === "planned" && /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-green",
+    sm: true,
+    onClick: () => setStatus("active")
+  }, "\u25B6 \u958B\u59CB"), trip.status === "active" && /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-ghost",
+    sm: true,
+    onClick: () => setStatus("completed")
+  }, "\u2713 \u5B8C\u4E86"), trip.status === "completed" && /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-ghost",
+    sm: true,
+    onClick: () => setStatus("active")
+  }, "\u21A9 \u9032\u884C\u4E2D\u306B\u623B\u3059")))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "8px 14px",
+      display: "flex",
+      gap: 16,
+      alignItems: "center"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: "var(--text3)"
+    }
+  }, "\u9032\u6357"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      height: 5,
+      background: "var(--surf2)",
+      borderRadius: 3,
+      overflow: "hidden"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      height: "100%",
+      background: "var(--accent)",
+      width: pts.length ? `${Math.round(done / pts.length * 100)}%` : "0%",
+      borderRadius: 3,
+      transition: "width .3s"
+    }
+  })), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: "var(--text3)",
+      minWidth: 40,
+      textAlign: "right"
+    }
+  }, done, "/", pts.length)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "10px 14px",
+      borderTop: "1px solid var(--border)"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      fontWeight: 700,
+      color: "var(--text3)",
+      marginBottom: 8,
+      letterSpacing: ".06em",
+      textTransform: "uppercase"
+    }
+  }, "\u51FA\u5F35\u8005"), /*#__PURE__*/React.createElement(TravelerPicker, {
+    selected: trip.travelerIds || [],
+    onChange: ids => onUpdate({
+      ...trip,
+      travelerIds: ids
+    }),
+    travelers: travelers,
+    onOpenMaster: onOpenMaster
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "10px 14px",
+      borderBottom: "1px solid var(--border)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11,
+      fontWeight: 700,
+      letterSpacing: ".1em",
+      color: "var(--text3)",
+      textTransform: "uppercase"
+    }
+  }, "\uD83C\uDF92 \u6301\u3061\u7269\u30C1\u30A7\u30C3\u30AF\u30EA\u30B9\u30C8", trip.checklist?.bags?.length > 0 && (() => {
+    const total = trip.checklist.bags.reduce((s, b) => s + b.items.length, 0);
+    const done = trip.checklist.bags.reduce((s, b) => s + b.items.filter(i => i.checked).length, 0);
+    return /*#__PURE__*/React.createElement("span", {
+      style: {
+        marginLeft: 8,
+        color: done === total && total > 0 ? "var(--green)" : "var(--text3)",
+        fontWeight: 700
+      }
+    }, done, "/", total);
+  })()), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 5
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-ghost",
+    onClick: async () => {
+      const m = await loadPackingMaster();
+      const cl = masterToChecklist(m);
+      // Merge: keep existing checked state and trip-only items
+      const merged = {
+        bags: cl.bags.map(nb => {
+          const ob = (trip.checklist?.bags || []).find(b => b.id === nb.id);
+          if (!ob) return nb;
+          return {
+            ...nb,
+            items: nb.items.map(ni => {
+              const oi = ob.items.find(i => i.id === ni.id);
+              return oi ? {
+                ...ni,
+                checked: oi.checked
+              } : ni;
+            }).concat(ob.items.filter(i => !i.master))
+          };
+        }).concat((trip.checklist?.bags || []).filter(ob => !cl.bags.find(nb => nb.id === ob.id)))
+      };
+      onUpdate({
+        ...trip,
+        checklist: merged
+      });
+    }
+  }, "\uD83D\uDD04 \u518D\u9069\u7528"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setShowPacking(v => !v)
+  }, showPacking ? "▲ 閉じる" : "▼ 開く"))), showPacking && /*#__PURE__*/React.createElement(TripChecklist, {
+    checklist: trip.checklist,
+    onUpdate: cl => onUpdate({
+      ...trip,
+      checklist: cl
+    }),
+    onOpenMaster: onOpenMaster
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      padding: "10px 14px 8px",
+      borderBottom: "1px solid var(--border)"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11,
+      fontWeight: 700,
+      letterSpacing: ".1em",
+      color: "var(--text3)",
+      textTransform: "uppercase"
+    }
+  }, "\u884C\u7A0B (", pts.length, "\u5730\u70B9)"), pts.length > 1 && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-ghost",
+    onClick: () => {
+      const getT = p => p.plannedArrival || p.plannedDeparture || "99:99";
+      const sorted = [...trip.points].sort((a, b) => getT(a).localeCompare(getT(b)));
+      onUpdate({
+        ...trip,
+        points: sorted
+      });
+    }
+  }, "\uD83D\uDD50 \u6642\u523B\u9806\u306B\u6574\u7406")), pts.length === 0 ? /*#__PURE__*/React.createElement("div", {
+    className: "empty",
+    style: {
+      padding: 24
+    }
+  }, /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13
+    }
+  }, "\u5730\u70B9\u3092\u8FFD\u52A0\u3057\u3066\u304F\u3060\u3055\u3044")) : pts.map((p, i) => {
+    const pt = PT[p.type];
+    const isWp = p.type === "waypoint";
+    const isDep = p.type === "departure";
+    const isArr = p.type === "arrival";
+    const stampNow = field => {
+      const t = nowISO();
+      const changes = {
+        [field]: t
+      };
+      if (field === "actualDeparture" && p.actualArrival) changes.stayDuration = stayMin(p.actualArrival, t);
+      if (field === "actualArrival" && p.actualDeparture) changes.stayDuration = stayMin(t, p.actualDeparture);
+      onUpdate({
+        ...trip,
+        points: trip.points.map(x => x.id === p.id ? {
+          ...x,
+          ...changes
+        } : x)
+      });
+    };
+    const arrDiff = diffMin(p.plannedArrival, p.actualArrival);
+    const depDiff = diffMin(p.plannedDeparture, p.actualDeparture);
+    const pasDiff = diffMin(p.plannedArrival, p.actualPassage);
+    const DiffTag = ({
+      d
+    }) => {
+      if (d === null) return null;
+      const color = d === 0 ? "var(--text3)" : d > 0 ? "var(--red)" : "var(--green)";
+      return /*#__PURE__*/React.createElement("span", {
+        style: {
+          fontSize: 10,
+          color,
+          fontFamily: "monospace",
+          fontWeight: 700
+        }
+      }, d > 0 ? `+${d}m` : d < 0 ? `${d}m` : "定刻");
+    };
+    return /*#__PURE__*/React.createElement("div", {
+      key: p.id
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "10px 14px",
+        display: "flex",
+        alignItems: "center",
+        gap: 10
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "picon",
+      style: {
+        background: pt?.bg,
+        flexShrink: 0,
+        cursor: "pointer"
+      },
+      onClick: () => onSelectPoint(p.id)
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: pt?.color
+      }
+    }, pt?.icon)), /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 0,
+        cursor: "pointer"
+      },
+      onClick: () => onSelectPoint(p.id)
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "row",
+      style: {
+        gap: 6,
+        marginBottom: 2
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: pt?.color,
+        fontSize: 11,
+        fontWeight: 700
+      }
+    }, pt?.label), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap"
+      }
+    }, p.name || "未設定")), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: "var(--text3)",
+        display: "flex",
+        gap: 8,
+        flexWrap: "wrap",
+        alignItems: "center"
+      }
+    }, isWp && p.plannedArrival && /*#__PURE__*/React.createElement("span", {
+      className: "mono"
+    }, "\u4E88\u5B9A\u901A\u904E ", p.plannedArrival), isDep && p.plannedDeparture && /*#__PURE__*/React.createElement("span", {
+      className: "mono"
+    }, "\u4E88\u5B9A\u767A ", p.plannedDeparture), isArr && p.plannedArrival && /*#__PURE__*/React.createElement("span", {
+      className: "mono"
+    }, "\u4E88\u5B9A\u7740 ", p.plannedArrival), !isWp && !isDep && !isArr && p.plannedArrival && /*#__PURE__*/React.createElement("span", {
+      className: "mono"
+    }, "\u4E88\u5B9A\u7740 ", p.plannedArrival), !isWp && !isDep && !isArr && p.plannedDeparture && /*#__PURE__*/React.createElement("span", {
+      className: "mono"
+    }, "\u4E88\u5B9A\u767A ", p.plannedDeparture), p.actualArrival && /*#__PURE__*/React.createElement("span", {
+      className: "mono",
+      style: {
+        color: "var(--green)"
+      }
+    }, "\u5230\u7740 ", fmtTime(p.actualArrival)), p.actualPassage && /*#__PURE__*/React.createElement("span", {
+      className: "mono",
+      style: {
+        color: "var(--green)"
+      }
+    }, "\u901A\u904E ", fmtTime(p.actualPassage)), p.actualDeparture && /*#__PURE__*/React.createElement("span", {
+      className: "mono",
+      style: {
+        color: "#fbbf24"
+      }
+    }, "\u51FA\u767A ", fmtTime(p.actualDeparture)), /*#__PURE__*/React.createElement(DiffTag, {
+      d: isWp ? pasDiff : isDep ? depDiff : arrDiff
+    }))), /*#__PURE__*/React.createElement("div", {
+      className: "row",
+      style: {
+        gap: 3,
+        flexShrink: 0
+      },
+      onClick: e => e.stopPropagation()
+    }, confirmPtId === p.id ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        color: "var(--text2)"
+      }
+    }, "\u524A\u9664\uFF1F"), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-red",
+      onClick: () => removePoint(p.id)
+    }, "\u306F\u3044"), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => setConfirmPtId(null)
+    }, "\u3044\u3044\u3048")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        flexDirection: "column",
+        gap: 2
+      }
+    }, /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => movePoint(p.id, -1),
+      disabled: i === 0,
+      style: {
+        padding: "2px 5px",
+        lineHeight: 1
+      }
+    }, "\u2191"), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => movePoint(p.id, 1),
+      disabled: i === pts.length - 1,
+      style: {
+        padding: "2px 5px",
+        lineHeight: 1
+      }
+    }, "\u2193")), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => setEditingPoint(p),
+      style: {
+        alignSelf: "center"
+      }
+    }, "\u270F"), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => setConfirmPtId(p.id),
+      style: {
+        alignSelf: "center"
+      }
+    }, "\uD83D\uDDD1")), /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: "var(--text3)",
+        fontSize: 16,
+        cursor: "pointer",
+        alignSelf: "center",
+        display: "none"
+      },
+      onClick: () => onSelectPoint(p.id)
+    }, "\u203A"))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "0 14px 10px",
+        display: "flex",
+        gap: 6,
+        flexWrap: "wrap",
+        alignItems: "center"
+      }
+    }, (p.address || p.name) && /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-blue",
+      onClick: () => openNav(p)
+    }, "\uD83D\uDDFA \u30CA\u30D3"), isWp && !p.actualPassage && /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-green",
+      onClick: () => stampNow("actualPassage")
+    }, "\u25C6 \u901A\u904E"), isWp && p.actualPassage && /*#__PURE__*/React.createElement("span", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 4
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        color: "var(--green)",
+        fontFamily: "monospace"
+      }
+    }, "\u25C6 ", fmtTime(p.actualPassage)), /*#__PURE__*/React.createElement(DiffTag, {
+      d: pasDiff
+    }), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => onUpdate({
+        ...trip,
+        points: trip.points.map(x => x.id === p.id ? {
+          ...x,
+          actualPassage: null
+        } : x)
+      }),
+      style: {
+        fontSize: 10,
+        padding: "1px 5px",
+        opacity: .7
+      }
+    }, "\u2715")), !isWp && !isArr && !p.actualDeparture && /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-amber",
+      onClick: () => stampNow("actualDeparture")
+    }, "\u25B2 \u51FA\u767A"), !isWp && !isArr && p.actualDeparture && /*#__PURE__*/React.createElement("span", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 4
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        color: "#fbbf24",
+        fontFamily: "monospace"
+      }
+    }, "\u25B2 ", fmtTime(p.actualDeparture)), /*#__PURE__*/React.createElement(DiffTag, {
+      d: depDiff
+    }), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => onUpdate({
+        ...trip,
+        points: trip.points.map(x => x.id === p.id ? {
+          ...x,
+          actualDeparture: null,
+          stayDuration: null
+        } : x)
+      }),
+      style: {
+        fontSize: 10,
+        padding: "1px 5px",
+        opacity: .7
+      }
+    }, "\u2715")), !isWp && !isDep && !p.actualArrival && /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      cls: "btn-green",
+      onClick: () => stampNow("actualArrival")
+    }, "\u25BC \u5230\u7740"), !isWp && !isDep && p.actualArrival && /*#__PURE__*/React.createElement("span", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 4
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 11,
+        color: "var(--green)",
+        fontFamily: "monospace"
+      }
+    }, "\u25BC ", fmtTime(p.actualArrival)), /*#__PURE__*/React.createElement(DiffTag, {
+      d: arrDiff
+    }), /*#__PURE__*/React.createElement(Btn, {
+      xs: true,
+      onClick: () => onUpdate({
+        ...trip,
+        points: trip.points.map(x => x.id === p.id ? {
+          ...x,
+          actualArrival: null,
+          stayDuration: null
+        } : x)
+      }),
+      style: {
+        fontSize: 10,
+        padding: "1px 5px",
+        opacity: .7
+      }
+    }, "\u2715")), /*#__PURE__*/React.createElement(Btn, {
+      sm: true,
+      cls: "btn-ghost",
+      onClick: () => onSelectPoint(p.id),
+      style: {
+        marginLeft: "auto",
+        gap: 4
+      }
+    }, "\uD83D\uDCF7 \u5199\u771F\u30FB\u9332\u97F3\u30FB\u30E1\u30E2")), i < pts.length - 1 && /*#__PURE__*/React.createElement("div", {
+      style: {
+        width: 2,
+        height: 12,
+        background: "var(--border)",
+        margin: "0 auto"
+      }
+    }));
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "10px 14px",
+      borderTop: pts.length > 0 ? "1px solid var(--border)" : "none"
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-ghost",
+    style: {
+      width: "100%",
+      justifyContent: "center"
+    },
+    onClick: () => setShowAdd(true)
+  }, "\uFF0B \u5730\u70B9\u3092\u8FFD\u52A0")))), showAdd && /*#__PURE__*/React.createElement(AddPointModal, {
+    onClose: () => setShowAdd(false),
+    onAdd: addPoint
+  }), editingPoint && /*#__PURE__*/React.createElement(EditPointModal, {
+    point: editingPoint,
+    onClose: () => setEditingPoint(null),
+    onSave: saveEdit
+  }));
+}
+function PointDetail({
+  trip,
+  point,
+  onUpdate
+}) {
+  const [media, setMedia] = useState({
+    photos: [],
+    recordings: []
+  });
+  const [isRec, setIsRec] = useState(false);
+  const [recDur, setRecDur] = useState(0);
+  const [isConverting, setIsConverting] = useState(false);
+  const [lightbox, setLightbox] = useState(null);
+  const [showAddr, setShowAddr] = useState(false);
+  const [localMemo, setLocalMemo] = useState(point.memo || "");
+  const mrRef = useRef(null);
+  const chunksRef = useRef([]);
+  const timerRef = useRef(null);
+  const mediaRef = useRef(media);
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+  useEffect(() => {
+    loadMedia(point.id).then(setMedia);
+  }, [point.id]);
+  useEffect(() => {
+    setLocalMemo(point.memo || "");
+  }, [point.id]);
+  useEffect(() => () => clearInterval(timerRef.current), []);
+  const ld = iso => {
+    const d = new Date(iso);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const upd = useCallback(changes => {
+    const np = {
+      ...point,
+      ...changes
+    };
+    onUpdate({
+      ...trip,
+      points: trip.points.map(p => p.id === point.id ? np : p)
+    });
+  }, [point, trip, onUpdate]);
+  const stamp = field => {
+    const t = nowISO();
+    const changes = {
+      [field]: t
+    };
+    if (field === "actualDeparture" && point.actualArrival) changes.stayDuration = stayMin(point.actualArrival, t);
+    if (field === "actualArrival" && point.actualDeparture) changes.stayDuration = stayMin(t, point.actualDeparture);
+    upd(changes);
+  };
+  const updMedia = fn => {
+    setMedia(prev => {
+      const n = fn(prev);
+      saveMedia(point.id, n);
+      return n;
+    });
+  };
+  const addPhotos = async files => {
+    const arr = [];
+    for (const f of files) {
+      arr.push({
+        id: uid(),
+        data: await compress(f),
+        ts: nowISO()
+      });
+    }
+    updMedia(p => ({
+      ...p,
+      photos: [...p.photos, ...arr]
+    }));
+  };
+  const startRec = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true
+      });
+      const mr = new MediaRecorder(stream);
+      chunksRef.current = [];
+      mr.ondataavailable = e => chunksRef.current.push(e.data);
+      mr.start(1000);
+      mrRef.current = mr;
+      setIsRec(true);
+      setRecDur(0);
+      timerRef.current = setInterval(() => setRecDur(d => d + 1), 1000);
+    } catch {
+      alert("マイクへのアクセスが許可されていません");
+    }
+  };
+  const stopRec = () => {
+    const mr = mrRef.current;
+    if (!mr) return;
+    const dur = recDur;
+    mr.onstop = async () => {
+      clearInterval(timerRef.current);
+      setIsRec(false);
+      setRecDur(0);
+      setIsConverting(true);
+      const webmBlob = new Blob(chunksRef.current, {
+        type: "audio/webm"
+      });
+      try {
+        const mp3Blob = await convertToMp3(webmBlob);
+        const reader = new FileReader();
+        reader.onload = e => {
+          const rec = {
+            id: uid(),
+            data: e.target.result,
+            dur,
+            ts: nowISO(),
+            fmt: 'mp3'
+          };
+          updMedia(prev => ({
+            ...prev,
+            recordings: [...prev.recordings, rec]
+          }));
+          setIsConverting(false);
+        };
+        reader.readAsDataURL(mp3Blob);
+      } catch {
+        // lamejs失敗時はwebmで保存
+        const reader = new FileReader();
+        reader.onload = e => {
+          const rec = {
+            id: uid(),
+            data: e.target.result,
+            dur,
+            ts: nowISO(),
+            fmt: 'webm'
+          };
+          updMedia(prev => ({
+            ...prev,
+            recordings: [...prev.recordings, rec]
+          }));
+          setIsConverting(false);
+        };
+        reader.readAsDataURL(webmBlob);
+      }
+    };
+    mr.stop();
+    mr.stream.getTracks().forEach(t => t.stop());
+  };
+  const pt = PT[point.type] || PT.visit;
+  const isWaypoint = point.type === "waypoint";
+  const isDep = point.type === "departure";
+  const isArr = point.type === "arrival";
+  const arrDiff = diffMin(point.plannedArrival, point.actualArrival);
+  const depDiff = diffMin(point.plannedDeparture, point.actualDeparture);
+  const passDiff = diffMin(point.plannedArrival, point.actualPassage);
+  const stay = stayMin(point.actualArrival, point.actualDeparture);
+  const DiffBadge = ({
+    d
+  }) => {
+    if (d === null) return null;
+    const cls = d === 0 ? "diff-ok" : d > 0 ? "diff-late" : "diff-early";
+    const label = d === 0 ? "定刻" : d > 0 ? `${d}分遅れ` : `${Math.abs(d)}分早め`;
+    return /*#__PURE__*/React.createElement("div", {
+      className: `time-diff ${cls}`
+    }, label);
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "pad"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "card-hdr"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "picon",
+    style: {
+      background: pt.bg,
+      width: 38,
+      height: 38,
+      borderRadius: 10
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: pt.color,
+      fontSize: 18
+    }
+  }, pt.icon)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: pt.color,
+      fontSize: 11,
+      fontWeight: 700,
+      marginBottom: 2
+    }
+  }, pt.label), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 700,
+      fontSize: 16
+    }
+  }, point.name || "未設定"))), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-blue",
+    sm: true,
+    onClick: () => openNav(point),
+    disabled: !point.address && !point.name
+  }, "\uD83D\uDDFA \u30CA\u30D3")), (point.address || point.lat) && /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "8px 14px",
+      borderTop: "1px solid var(--border)",
+      fontSize: 12,
+      color: "var(--text3)",
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      flexWrap: "wrap"
+    }
+  }, point.address && /*#__PURE__*/React.createElement("span", null, "\uD83D\uDCCD ", point.address), point.lat && /*#__PURE__*/React.createElement("span", {
+    className: "mono",
+    style: {
+      fontSize: 10
+    }
+  }, "(", point.lat.toFixed(4), ", ", point.lng.toFixed(4), ")"))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sec-title"
+  }, "\u5834\u6240\u60C5\u5831"), /*#__PURE__*/React.createElement("div", {
+    className: "card-body",
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u7A2E\u5225"), /*#__PURE__*/React.createElement("select", {
+    className: "inp",
+    value: point.type,
+    onChange: e => upd({
+      type: e.target.value
+    })
+  }, Object.entries(PT).map(([k, v]) => /*#__PURE__*/React.createElement("option", {
+    key: k,
+    value: k
+  }, v.icon, " ", v.label)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u5834\u6240\u540D"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    value: point.name,
+    onChange: e => upd({
+      name: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4F4F\u6240"), /*#__PURE__*/React.createElement("div", {
+    className: "row"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "inp flex1",
+    value: point.address || "",
+    onChange: e => upd({
+      address: e.target.value,
+      lat: null,
+      lng: null
+    }),
+    placeholder: "\u4F4F\u6240\uFF08\u4EFB\u610F\uFF09"
+  }), /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: () => setShowAddr(true)
+  }, "\uD83D\uDD0D")), point.lat && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      marginTop: 4
+    },
+    className: "mono"
+  }, "\uD83D\uDCE1 ", point.lat.toFixed(5), ", ", point.lng.toFixed(5))))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sec-title"
+  }, "\u6642\u523B\u7BA1\u7406"), /*#__PURE__*/React.createElement("div", {
+    className: "card-body"
+  }, !isWaypoint ? /*#__PURE__*/React.createElement("div", {
+    className: "g2 mb3"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, isDep ? "予定 出発" : "予定 到着"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: isDep ? point.plannedDeparture || "" : point.plannedArrival || "",
+    onChange: e => upd(isDep ? {
+      plannedDeparture: e.target.value
+    } : {
+      plannedArrival: e.target.value
+    })
+  })), !isDep && !isArr && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u51FA\u767A"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: point.plannedDeparture || "",
+    onChange: e => upd({
+      plannedDeparture: e.target.value
+    })
+  })), isArr && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u5230\u7740"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: point.plannedArrival || "",
+    onChange: e => upd({
+      plannedArrival: e.target.value
+    })
+  }))) : /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 12
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "lbl"
+  }, "\u4E88\u5B9A \u901A\u904E\u6642\u523B"), /*#__PURE__*/React.createElement("input", {
+    className: "inp",
+    type: "time",
+    value: point.plannedArrival || "",
+    onChange: e => upd({
+      plannedArrival: e.target.value
+    })
+  })), isWaypoint ? /*#__PURE__*/React.createElement("div", {
+    className: "time-box"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "time-lbl"
+  }, "\u901A\u904E\u6642\u523B"), /*#__PURE__*/React.createElement("div", {
+    className: "time-val"
+  }, fmtTime(point.actualPassage)), /*#__PURE__*/React.createElement(DiffBadge, {
+    d: passDiff
+  }), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-green",
+    sm: true,
+    style: {
+      width: "100%",
+      justifyContent: "center",
+      marginTop: 8
+    },
+    onClick: () => stamp("actualPassage")
+  }, "\u25C6 \u4ECA\u3059\u3050\u6253\u523B"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6,
+      display: "flex",
+      flexDirection: "column",
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "inp",
+    style: {
+      textAlign: "center",
+      fontSize: 12
+    },
+    value: point.actualPassage ? ld(point.actualPassage) : trip.date || "",
+    onChange: e => {
+      if (!e.target.value) return;
+      const [y, mo, d] = e.target.value.split('-').map(Number);
+      const ex = point.actualPassage ? new Date(point.actualPassage) : new Date();
+      upd({
+        actualPassage: new Date(y, mo - 1, d, ex.getHours(), ex.getMinutes()).toISOString()
+      });
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "time",
+    className: "inp flex1",
+    style: {
+      textAlign: "center"
+    },
+    value: fmtTime(point.actualPassage) === "--:--" ? "" : fmtTime(point.actualPassage),
+    onChange: e => {
+      if (!e.target.value) return;
+      const [h, m] = e.target.value.split(':').map(Number);
+      const base = point.actualPassage ? new Date(point.actualPassage) : trip.date ? new Date(trip.date) : new Date();
+      upd({
+        actualPassage: new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m).toISOString()
+      });
+    }
+  }), point.actualPassage && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => upd({
+      actualPassage: null
+    })
+  }, "\u2715")))) : /*#__PURE__*/React.createElement("div", {
+    className: isDep || isArr ? "" : "g2"
+  }, !isDep && /*#__PURE__*/React.createElement("div", {
+    className: "time-box",
+    style: isArr ? {
+      marginBottom: 10
+    } : {}
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "time-lbl"
+  }, "\u5B9F\u969B \u5230\u7740"), /*#__PURE__*/React.createElement("div", {
+    className: "time-val"
+  }, fmtTime(point.actualArrival)), /*#__PURE__*/React.createElement(DiffBadge, {
+    d: arrDiff
+  }), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-green",
+    sm: true,
+    style: {
+      width: "100%",
+      justifyContent: "center",
+      marginTop: 8
+    },
+    onClick: () => stamp("actualArrival")
+  }, "\u25BC \u4ECA\u3059\u3050\u6253\u523B"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6,
+      display: "flex",
+      flexDirection: "column",
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "inp",
+    style: {
+      textAlign: "center",
+      fontSize: 12
+    },
+    value: point.actualArrival ? ld(point.actualArrival) : trip.date || "",
+    onChange: e => {
+      if (!e.target.value) return;
+      const [y, mo, d] = e.target.value.split('-').map(Number);
+      const ex = point.actualArrival ? new Date(point.actualArrival) : new Date();
+      const t = new Date(y, mo - 1, d, ex.getHours(), ex.getMinutes()).toISOString();
+      const ch = {
+        actualArrival: t
+      };
+      if (point.actualDeparture) ch.stayDuration = stayMin(t, point.actualDeparture);
+      upd(ch);
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "time",
+    className: "inp flex1",
+    style: {
+      textAlign: "center"
+    },
+    value: fmtTime(point.actualArrival) === "--:--" ? "" : fmtTime(point.actualArrival),
+    onChange: e => {
+      if (!e.target.value) return;
+      const [h, m] = e.target.value.split(':').map(Number);
+      const base = point.actualArrival ? new Date(point.actualArrival) : trip.date ? new Date(trip.date) : new Date();
+      const t = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m).toISOString();
+      const ch = {
+        actualArrival: t
+      };
+      if (point.actualDeparture) ch.stayDuration = stayMin(t, point.actualDeparture);
+      upd(ch);
+    }
+  }), point.actualArrival && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => upd({
+      actualArrival: null,
+      stayDuration: null
+    })
+  }, "\u2715")))), !isArr && /*#__PURE__*/React.createElement("div", {
+    className: "time-box"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "time-lbl"
+  }, "\u5B9F\u969B \u51FA\u767A"), /*#__PURE__*/React.createElement("div", {
+    className: "time-val"
+  }, fmtTime(point.actualDeparture)), /*#__PURE__*/React.createElement(DiffBadge, {
+    d: depDiff
+  }), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-amber",
+    sm: true,
+    style: {
+      width: "100%",
+      justifyContent: "center",
+      marginTop: 8
+    },
+    onClick: () => stamp("actualDeparture")
+  }, "\u25B2 \u4ECA\u3059\u3050\u6253\u523B"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6,
+      display: "flex",
+      flexDirection: "column",
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "inp",
+    style: {
+      textAlign: "center",
+      fontSize: 12
+    },
+    value: point.actualDeparture ? ld(point.actualDeparture) : point.actualArrival ? ld(point.actualArrival) : trip.date || "",
+    onChange: e => {
+      if (!e.target.value) return;
+      const [y, mo, d] = e.target.value.split('-').map(Number);
+      const ex = point.actualDeparture ? new Date(point.actualDeparture) : new Date();
+      const t = new Date(y, mo - 1, d, ex.getHours(), ex.getMinutes()).toISOString();
+      const ch = {
+        actualDeparture: t
+      };
+      if (point.actualArrival) ch.stayDuration = stayMin(point.actualArrival, t);
+      upd(ch);
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "time",
+    className: "inp flex1",
+    style: {
+      textAlign: "center"
+    },
+    value: fmtTime(point.actualDeparture) === "--:--" ? "" : fmtTime(point.actualDeparture),
+    onChange: e => {
+      if (!e.target.value) return;
+      const [h, m] = e.target.value.split(':').map(Number);
+      const base = point.actualDeparture ? new Date(point.actualDeparture) : point.actualArrival ? new Date(point.actualArrival) : trip.date ? new Date(trip.date) : new Date();
+      let t = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m);
+      if (point.actualArrival && t <= new Date(point.actualArrival)) t = new Date(t.getTime() + 86400000);
+      const iso = t.toISOString();
+      const ch = {
+        actualDeparture: iso
+      };
+      if (point.actualArrival) ch.stayDuration = stayMin(point.actualArrival, iso);
+      upd(ch);
+    }
+  }), point.actualDeparture && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => upd({
+      actualDeparture: null,
+      stayDuration: null
+    })
+  }, "\u2715"))))), stay !== null && /*#__PURE__*/React.createElement("div", {
+    className: "stay-bar"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: "var(--text3)"
+    }
+  }, "\u6EDE\u5728\u6642\u9593 "), /*#__PURE__*/React.createElement("span", {
+    className: "mono",
+    style: {
+      fontWeight: 700,
+      color: "var(--amber)",
+      fontSize: 15
+    }
+  }, fmtMin(stay))))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sec-title"
+  }, "\u30E1\u30E2"), /*#__PURE__*/React.createElement("div", {
+    className: "card-body"
+  }, /*#__PURE__*/React.createElement("textarea", {
+    className: "inp",
+    placeholder: "\u73FE\u5834\u3067\u306E\u30E1\u30E2...",
+    value: localMemo,
+    onChange: e => setLocalMemo(e.target.value),
+    onBlur: () => upd({
+      memo: localMemo
+    })
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sec-title",
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between"
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "\u5199\u771F (", media.photos.length, ")"), /*#__PURE__*/React.createElement("label", {
+    className: "btn btn-ghost btn-xs",
+    style: {
+      cursor: "pointer",
+      margin: "0 0 0 auto"
+    }
+  }, "\uD83D\uDCF7 \u8FFD\u52A0", /*#__PURE__*/React.createElement("input", {
+    type: "file",
+    accept: "image/*",
+    multiple: true,
+    style: {
+      display: "none"
+    },
+    onChange: e => e.target.files.length && addPhotos([...e.target.files])
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "card-body"
+  }, media.photos.length === 0 ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      padding: "12px 0",
+      color: "var(--text3)",
+      fontSize: 13
+    }
+  }, "\u5199\u771F\u304C\u3042\u308A\u307E\u305B\u3093") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "photo-grid"
+  }, media.photos.map(ph => /*#__PURE__*/React.createElement("div", {
+    key: ph.id,
+    className: "photo-wrap"
+  }, /*#__PURE__*/React.createElement("img", {
+    src: ph.data,
+    className: "photo-img",
+    alt: "",
+    onClick: () => setLightbox({
+      data: ph.data,
+      id: ph.id,
+      ts: ph.ts
+    })
+  }), /*#__PURE__*/React.createElement("button", {
+    className: "photo-del",
+    onClick: () => updMedia(m => ({
+      ...m,
+      photos: m.photos.filter(p => p.id !== ph.id)
+    }))
+  }, "\u2715")))), /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-ghost",
+    style: {
+      width: "100%",
+      justifyContent: "center",
+      marginTop: 8
+    },
+    onClick: () => {
+      media.photos.forEach((ph, i) => {
+        const a = document.createElement('a');
+        a.href = ph.data;
+        a.download = `${point.name || 'photo'}_${i + 1}_${(ph.ts || '').slice(0, 10)}.jpg`;
+        a.click();
+      });
+    }
+  }, "\u2B07 \u5199\u771F\u3092\u3059\u3079\u3066\u4FDD\u5B58")))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sec-title",
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between"
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "\u9332\u97F3 (", media.recordings.length, ")"), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 5,
+      marginLeft: "auto"
+    }
+  }, media.recordings.some(r => r.fmt !== 'mp3') && !isConverting && !isRec && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-amber",
+    onClick: async () => {
+      setIsConverting(true);
+      const updated = [...media.recordings];
+      for (let i = 0; i < updated.length; i++) {
+        if (updated[i].fmt === 'mp3') continue;
+        try {
+          const res = await fetch(updated[i].data);
+          const blob = await res.blob();
+          const mp3Blob = await convertToMp3(blob);
+          const b64 = await new Promise(r => {
+            const fr = new FileReader();
+            fr.onload = e => r(e.target.result);
+            fr.readAsDataURL(mp3Blob);
+          });
+          updated[i] = {
+            ...updated[i],
+            data: b64,
+            fmt: 'mp3'
+          };
+        } catch {}
+      }
+      updMedia(() => {
+        const n = {
+          ...media,
+          recordings: updated
+        };
+        return n;
+      });
+      setIsConverting(false);
+    }
+  }, "\uD83D\uDD04 MP3\u306B\u5909\u63DB"), isConverting ? /*#__PURE__*/React.createElement("span", {
+    className: "pulse",
+    style: {
+      color: "var(--amber)",
+      fontSize: 12
+    }
+  }, "\u25CF MP3\u5909\u63DB\u4E2D\u2026") : !isRec ? /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-red",
+    xs: true,
+    onClick: startRec
+  }, "\uD83C\uDF99 \u9332\u97F3\u958B\u59CB") : /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "pulse mono",
+    style: {
+      color: "var(--red)",
+      fontSize: 13
+    }
+  }, "\u25CF ", fmtRecTime(recDur)), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: stopRec
+  }, "\u25A0 \u505C\u6B62")))), /*#__PURE__*/React.createElement("div", {
+    className: "card-body"
+  }, media.recordings.length === 0 && !isRec && !isConverting ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      padding: "12px 0",
+      color: "var(--text3)",
+      fontSize: 13
+    }
+  }, "\u9332\u97F3\u304C\u3042\u308A\u307E\u305B\u3093") : media.recordings.map((rec, i) => /*#__PURE__*/React.createElement("div", {
+    key: rec.id,
+    className: "rec-item"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 16
+    }
+  }, "\uD83C\uDFB5"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 0
+    }
+  }, /*#__PURE__*/React.createElement("audio", {
+    src: rec.data,
+    controls: true
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)",
+      marginTop: 3
+    }
+  }, fmtDateTime(rec.ts), " \xB7 ", fmtRecTime(rec.dur), rec.fmt && /*#__PURE__*/React.createElement("span", {
+    style: {
+      marginLeft: 5,
+      color: "var(--accent)",
+      fontWeight: 700
+    }
+  }, rec.fmt.toUpperCase()))), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => {
+      const a = document.createElement('a');
+      a.href = rec.data;
+      a.download = `${point.name || 'rec'}_${i + 1}_${(rec.ts || '').slice(0, 10)}.${rec.fmt || 'mp3'}`;
+      a.click();
+    }
+  }, "\u2B07"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => updMedia(m => ({
+      ...m,
+      recordings: m.recordings.filter(r => r.id !== rec.id)
+    }))
+  }, "\uD83D\uDDD1")))))), lightbox && /*#__PURE__*/React.createElement("div", {
+    className: "lightbox",
+    onClick: () => setLightbox(null)
+  }, /*#__PURE__*/React.createElement("img", {
+    src: lightbox.data,
+    alt: ""
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      position: "absolute",
+      bottom: 24,
+      right: 24
+    },
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement(Btn, {
+    cls: "btn-blue",
+    sm: true,
+    onClick: () => {
+      const a = document.createElement('a');
+      a.href = lightbox.data;
+      a.download = `${point.name || 'photo'}_${(lightbox.ts || '').slice(0, 10)}.jpg`;
+      a.click();
+    }
+  }, "\u2B07 \u4FDD\u5B58"))), showAddr && /*#__PURE__*/React.createElement(AddrSearchModal, {
+    onSelect: r => {
+      upd({
+        address: r.address,
+        lat: r.lat,
+        lng: r.lng
+      });
+      setShowAddr(false);
+    },
+    onClose: () => setShowAddr(false)
+  }));
+}
+function App() {
+  const [done, setDone] = useState(false);
+  const [teamId, setTeamId] = useState('');
+  useEffect(() => {
+    const t = localStorage.getItem('fb_team');
+    if (t && initFirebase(BAKED_CONFIG, t)) {
+      setTeamId(t);
+      setDone(true);
+    }
+  }, []);
+  if (!done) return /*#__PURE__*/React.createElement(SetupScreen, {
+    onComplete: (c, t) => {
+      setTeamId(t);
+      setDone(true);
+    }
+  });
+  return /*#__PURE__*/React.createElement(MainApp, {
+    teamId: teamId,
+    onReset: () => {
+      localStorage.removeItem('fb_team');
+      setDone(false);
+      setTeamId('');
+    }
+  });
+}
+function MainApp({
+  teamId,
+  onReset
+}) {
+  const [trips, setTrips] = useState([]);
+  const [travelers, setTravelers] = useState([]);
+  const [screen, setScreen] = useState("list");
+  const [tripId, setTripId] = useState(null);
+  const [pointId, setPointId] = useState(null);
+  const [showNew, setShowNew] = useState(false);
+  const [showMaster, setShowMaster] = useState(false);
+  const [showPackingMaster, setShowPackingMaster] = useState(false);
+  const [showTeamMenu, setShowTeamMenu] = useState(false);
+  const [importMsg, setImportMsg] = useState(null);
+  const [online, setOnline] = useState(true);
+  const [ready, setReady] = useState(false);
+  const importRef = useRef(null);
+  useEffect(() => {
+    if (!_db) return;
+    const u1 = tripsCol().onSnapshot(s => {
+      setTrips(s.docs.map(d => ({
+        ...d.data(),
+        id: d.id
+      })));
+      setOnline(true);
+      setReady(true);
+    }, () => {
+      setOnline(false);
+      setReady(true);
+    });
+    const u2 = tvDoc().onSnapshot(s => {
+      setTravelers(s.data()?.list || []);
+    }, () => {});
+    return () => {
+      u1();
+      u2();
+    };
+  }, [teamId]);
+  const trip = trips.find(t => t.id === tripId),
+    point = trip?.points?.find(p => p.id === pointId);
+  const updTrip = useCallback(async t => {
+    setTrips(prev => prev.map(x => x.id === t.id ? t : x));
+    await fsaveTrip(t);
+  }, []);
+  const createTrip = async ({
+    name,
+    date,
+    travelerIds
+  }) => {
+    const master = await loadPackingMaster();
+    const checklist = masterToChecklist(master);
+    const t = {
+      id: uid(),
+      name,
+      date,
+      status: "planned",
+      points: [],
+      travelerIds: travelerIds || [],
+      checklist
+    };
+    await fsaveTrip(t);
+    setTripId(t.id);
+    setScreen("trip");
+    setShowNew(false);
+  };
+  const removeTrip = async id => {
+    setTrips(p => p.filter(t => t.id !== id));
+    await fdeleteTrip(id);
+  };
+  const exportTrips = async ts => {
+    const tw = await Promise.all(ts.map(async t => {
+      const m = {};
+      for (const p of t.points || []) {
+        const md = await loadMedia(p.id);
+        if (md.photos.length || md.recordings.length) m[p.id] = md;
+      }
+      return {
+        ...t,
+        _media: m
+      };
+    }));
+    const data = {
+      version: 2,
+      exportedAt: nowISO(),
+      appName: "出張報告書管理",
+      travelers,
+      trips: tw
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], {
+      type: "application/json"
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${ts.length === 1 ? ts[0].name : `出張データ_${new Date().toISOString().slice(0, 10)}`}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  const doImport = file => {
+    const r = new FileReader();
+    r.onload = async e => {
+      try {
+        const data = JSON.parse(e.target.result);
+        if (data.appName !== "出張報告書管理") {
+          setImportMsg({
+            type: "err",
+            text: "対応外ファイル"
+          });
+          return;
+        }
+        let at = 0,
+          ut = 0,
+          av = 0;
+        const ci = trips.map(t => t.id),
+          cn = travelers.map(x => x.name),
+          nv = [...travelers];
+        for (const tv of data.travelers || []) {
+          if (!cn.includes(tv.name)) {
+            nv.push({
+              ...tv,
+              id: uid()
+            });
+            av++;
+          }
+        }
+        await fsaveTvs(nv);
+        for (const t of data.trips || []) {
+          const {
+            _media,
+            ...td
+          } = t;
+          ci.includes(td.id) ? ut++ : at++;
+          await fsaveTrip(td);
+          for (const [pid, m] of Object.entries(_media || {})) await saveMedia(pid, m);
+        }
+        setImportMsg({
+          type: "ok",
+          text: `完了：出張${at}件追加・${ut}件更新、出張者${av}名追加`
+        });
+      } catch {
+        setImportMsg({
+          type: "err",
+          text: "読み込み失敗"
+        });
+      }
+    };
+    r.readAsText(file);
+  };
+  const h = {
+    list: {
+      title: "✈ 出張報告書管理",
+      back: null
+    },
+    trip: {
+      title: trip?.name || "出張詳細",
+      back: () => setScreen("list")
+    },
+    point: {
+      title: point?.name || "地点詳細",
+      back: () => setScreen("trip")
+    }
+  }[screen] || {
+    title: "✈",
+    back: null
+  };
+  if (!ready) return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, css), /*#__PURE__*/React.createElement("div", {
+    id: "root",
+    style: {
+      justifyContent: "center",
+      alignItems: "center",
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 24
+    }
+  }, "\u2708"), /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#4a5570",
+      fontSize: 13
+    }
+  }, "Firestore \u306B\u63A5\u7D9A\u4E2D\u2026")));
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, css), /*#__PURE__*/React.createElement("div", {
+    id: "root"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "hdr"
+  }, h.back && /*#__PURE__*/React.createElement(Btn, {
+    sm: true,
+    onClick: h.back
+  }, "\u2190 \u623B\u308B"), /*#__PURE__*/React.createElement("h1", {
+    style: {
+      flex: 1
+    }
+  }, h.title), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 10,
+      padding: "2px 7px",
+      borderRadius: 10,
+      fontWeight: 700,
+      background: online ? "rgba(74,222,128,.12)" : "rgba(248,113,113,.12)",
+      color: online ? "#4ade80" : "#f87171"
+    }
+  }, online ? "●オンライン" : "○オフライン"), /*#__PURE__*/React.createElement("span", {
+    onClick: () => setShowTeamMenu(v => !v),
+    style: {
+      fontSize: 11,
+      padding: "3px 8px",
+      borderRadius: 8,
+      cursor: "pointer",
+      background: "var(--surf2)",
+      color: "var(--text3)",
+      border: "1px solid var(--border2)",
+      whiteSpace: "nowrap",
+      maxWidth: 90,
+      overflow: "hidden",
+      textOverflow: "ellipsis"
+    }
+  }, "\uD83D\uDC65", teamId), screen === "trip" && trip && /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-ghost",
+    onClick: () => exportTrips([trip])
+  }, "\u2B06\u5171\u6709")), showTeamMenu && /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "var(--surf2)",
+      borderBottom: "1px solid var(--border)",
+      padding: "12px 16px",
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "var(--text3)"
+    }
+  }, "\u30C1\u30FC\u30E0: ", /*#__PURE__*/React.createElement("strong", {
+    style: {
+      color: "var(--text)"
+    }
+  }, teamId)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "var(--text3)"
+    }
+  }, "\u5199\u771F\u30FB\u9332\u97F3\u306F\u3053\u306E\u30C7\u30D0\u30A4\u30B9\u306B\u306E\u307F\u4FDD\u5B58"), /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    style: {
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setShowTeamMenu(false)
+  }, "\u9589\u3058\u308B"), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    cls: "btn-red",
+    onClick: () => {
+      setShowTeamMenu(false);
+      onReset();
+    }
+  }, "\u30C1\u30FC\u30E0\u5909\u66F4"))), importMsg && /*#__PURE__*/React.createElement("div", {
+    style: {
+      margin: "8px 14px 0",
+      padding: "10px 14px",
+      borderRadius: 8,
+      background: importMsg.type === "ok" ? "rgba(74,222,128,.1)" : "rgba(248,113,113,.1)",
+      border: `1px solid ${importMsg.type === "ok" ? "rgba(74,222,128,.25)" : "rgba(248,113,113,.25)"}`,
+      color: importMsg.type === "ok" ? "#4ade80" : "#f87171",
+      fontSize: 13,
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("span", null, importMsg.type === "ok" ? "✓ " : "✕ ", importMsg.text), /*#__PURE__*/React.createElement(Btn, {
+    xs: true,
+    onClick: () => setImportMsg(null)
+  }, "\u2715")), /*#__PURE__*/React.createElement("div", {
+    className: "scrl"
+  }, screen === "list" && /*#__PURE__*/React.createElement(TripList, {
+    trips: trips,
+    travelers: travelers,
+    onCreate: () => setShowNew(true),
+    onSelect: id => {
+      setTripId(id);
+      setScreen("trip");
+    },
+    onRemove: removeTrip,
+    onOpenMaster: () => setShowMaster(true),
+    onOpenPacking: () => setShowPackingMaster(true),
+    onExportAll: () => exportTrips(trips),
+    onImport: () => importRef.current?.click()
+  }), screen === "trip" && trip && /*#__PURE__*/React.createElement(TripDetail, {
+    trip: trip,
+    travelers: travelers,
+    onBack: () => setScreen("list"),
+    onUpdate: updTrip,
+    onOpenMaster: () => setShowMaster(true),
+    onSelectPoint: id => {
+      setPointId(id);
+      setScreen("point");
+    }
+  }), screen === "point" && trip && point && /*#__PURE__*/React.createElement(PointDetail, {
+    trip: trip,
+    point: point,
+    onUpdate: updTrip
+  })), showNew && /*#__PURE__*/React.createElement(NewTripModal, {
+    onClose: () => setShowNew(false),
+    onCreate: createTrip,
+    travelers: travelers,
+    onOpenMaster: () => setShowMaster(true)
+  }), showMaster && /*#__PURE__*/React.createElement(TravelerMasterModal, {
+    onClose: async () => setShowMaster(false)
+  }), showPackingMaster && /*#__PURE__*/React.createElement(PackingMasterModal, {
+    onClose: () => setShowPackingMaster(false)
+  }), /*#__PURE__*/React.createElement("input", {
+    ref: importRef,
+    type: "file",
+    accept: ".json",
+    style: {
+      display: "none"
+    },
+    onChange: e => {
+      e.target.files[0] && doImport(e.target.files[0]);
+      e.target.value = "";
+    }
+  })));
+}
+
+const root=ReactDOM.createRoot(document.getElementById("root"));root.render(React.createElement(App));</script></body></html>
